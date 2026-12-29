@@ -9,9 +9,7 @@ mkdir -p dist .build/pack
 xcodebuild -project FramePilot.xcodeproj -scheme FramePilot -configuration Release -destination 'generic/platform=iOS' -derivedDataPath .build/xcode CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 app=.build/xcode/Build/Products/Release-iphoneos/FramePilot.app
 test -f "$app/FramePilot"
-# Ensure an Intel host did not accidentally package a simulator binary.
-xcrun lipo -verify_arch arm64 "$app/FramePilot"
-xcrun vtool -arch arm64 -show-build "$app/FramePilot" | tee .build/pack/build-platform.txt
+# The portable verifier below checks ARM64 and the physical iOS Mach-O platform.
 pack=$(mktemp -d .build/pack/ipa.XXXXXX)
 mkdir -p "$pack/Payload"
 ditto "$app" "$pack/Payload/FramePilot.app"
