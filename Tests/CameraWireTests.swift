@@ -54,6 +54,18 @@ import Foundation
         equal(try decoder.append(packet.dropFirst(11).prefix(9)),nil,"D278 partial payload")
         equal(try decoder.append(packet.dropFirst(20)),jpeg,"D278 complete image and trailing metadata")
         equal(try decoder.append(packet+packet),jpeg,"D278 keeps latest frame")
+        // A coalesced network chunk can carry a large number of complete frames.
+        // Confirm only the newest is returned and a fragmented tail remains intact.
+        var lastJPEG=jpeg;lastJPEG[lastJPEG.startIndex+5]=0x42
+        var lastPacket=Data()
+        [UInt32(16),UInt32(lastJPEG.count),UInt32(0),UInt32(0)].forEach{lastPacket.fpAppendLE($0)}
+        lastPacket.append(lastJPEG)
+        var coalesced=Data();coalesced.reserveCapacity(packet.count*32768+lastPacket.count+11)
+        for _ in 0..<32768{coalesced.append(packet)}
+        coalesced.append(lastPacket);coalesced.append(packet.prefix(11))
+        var bulkDecoder=CameraSmartphoneWire.Decoder()
+        equal(try bulkDecoder.append(coalesced),lastJPEG,"D278 large coalesced chunk newest complete image")
+        equal(try bulkDecoder.append(packet.dropFirst(11)),jpeg,"D278 incomplete tail preserved after compaction")
         var overlap=Data();[UInt32(16),UInt32(jpeg.count),UInt32(17),UInt32(4)].forEach{overlap.fpAppendLE($0)}
         fails("D278 overlapping metadata"){var d=CameraSmartphoneWire.Decoder();_ = try d.append(overlap)}
         var huge=Data();[UInt32(16),UInt32.max,0,0].forEach{huge.fpAppendLE($0)}

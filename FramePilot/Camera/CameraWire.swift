@@ -278,19 +278,27 @@ enum CameraSmartphoneWire {
         mutating func append(_ bytes:Data)throws->Data?{
             guard bytes.count<=maxFrame,pending.count<=maxFrame else{throw CameraWireError.malformed}
             pending.append(bytes)
-            var newest:Data?
-            while pending.count>=16{
-                guard let image=pending.fpUInt(0,bytes:4),let length=pending.fpUInt(4,bytes:4),
-                      let meta=pending.fpUInt(8,bytes:4),let metaLength=pending.fpUInt(12,bytes:4),
+            // Walk one buffer with a cursor. Copy only the newest frame and
+            // compact the incomplete tail once, avoiding quadratic suffix copies.
+            var cursor=0
+            var newestRange:Range<Int>?
+            while pending.count-cursor>=16{
+                guard let image=pending.fpUInt(cursor,bytes:4),let length=pending.fpUInt(cursor+4,bytes:4),
+                      let meta=pending.fpUInt(cursor+8,bytes:4),let metaLength=pending.fpUInt(cursor+12,bytes:4),
                       image>=16,length>=4 else{throw CameraWireError.malformed}
                 let imageEnd=image+length,metaEnd=meta+metaLength
                 let total=max(imageEnd,metaLength==0 ? 16:metaEnd)
                 guard total<=UInt64(maxFrame),metaLength==0 || (meta>=16 && !(image<metaEnd && meta<imageEnd)) else{throw CameraWireError.malformed}
-                if pending.count<Int(total){break}
-                guard pending.fpUInt(Int(image),bytes:2)==0xD8FF,pending.fpUInt(Int(imageEnd)-2,bytes:2)==0xD9FF else{throw CameraWireError.malformed}
-                newest=Data(pending[(pending.startIndex+Int(image))..<(pending.startIndex+Int(imageEnd))])
-                pending=Data(pending.dropFirst(Int(total)))
+                if pending.count-cursor<Int(total){break}
+                let start=cursor+Int(image),end=cursor+Int(imageEnd)
+                guard pending.fpUInt(start,bytes:2)==0xD8FF,pending.fpUInt(end-2,bytes:2)==0xD9FF else{throw CameraWireError.malformed}
+                newestRange=start..<end
+                cursor+=Int(total)
             }
+            let newest=newestRange.map{range in
+                Data(pending[(pending.startIndex+range.lowerBound)..<(pending.startIndex+range.upperBound)])
+            }
+            if cursor>0{pending=Data(pending.dropFirst(cursor))}
             guard pending.count<=maxFrame else{throw CameraWireError.malformed}
             return newest
         }

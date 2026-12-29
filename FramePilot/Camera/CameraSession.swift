@@ -147,11 +147,15 @@ enum CameraStatus: Equatable {
                 try self.ensureActive(id)
                 try await self.handshake(transport,id)
                 try self.ensureActive(id)
-                self.status = .connected
-                self.diagnostic="Соединение установлено; ждём изображение камеры."
                 if let host=self.smartphoneHost {
+                    // PTP setup alone does not prove that the D278 HTTP source is usable.
+                    self.diagnostic="Камера найдена; ждём первый кадр Smartphone Connection."
                     try await self.runSmartphone(transport,id,host:host)
-                }else{await self.run(transport,id)}
+                }else{
+                    self.status = .connected
+                    self.diagnostic="Соединение установлено; ждём изображение камеры."
+                    await self.run(transport,id)
+                }
             }catch{
                 transport.close()
                 guard self.epoch==id,!Task.isCancelled else{return}
@@ -259,6 +263,10 @@ enum CameraStatus: Equatable {
                       let props=CGImageSourceCopyPropertiesAtIndex(imageSource,0,nil) as? [CFString:Any],
                       let w=props[kCGImagePropertyPixelWidth] as? Int,let h=props[kCGImagePropertyPixelHeight] as? Int,
                       w>0,h>0,w<=8192,h<=8192,w*h<=16_777_216,let image=UIImage(data:jpg) else{throw CameraWireError.malformed}
+                if status != .connected {
+                    // Switch once the first validated image is available, not on handshake alone.
+                    status = .connected
+                }
                 frame=image;let dimensions="\(w) × \(h)"
                 if dimensions != frameDimensions {frameDimensions=dimensions}
                 count+=1;lastFrame=Date();diagnostic="Live View · исходный поток Smartphone Connection"

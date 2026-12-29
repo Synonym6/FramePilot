@@ -35,7 +35,7 @@
 
 ## Building
 
-Requirements: a Mac with current Xcode and iPhoneOS SDK; Python 3 to regenerate the checked-in Xcode project. Deployment target iOS 17. GitHub Actions currently provides Xcode 26.6 with iPhoneOS SDK 26.5. The app is designed for iPhone 13 and 15 Pro, but iOS 27 and performance on either physical model remain unverified.
+Requirements: a Mac with current Xcode and iPhoneOS SDK; Python 3 to regenerate the checked-in Xcode project. Deployment target iOS 17. The 0.1.0 baseline passed Xcode 26.6 with iPhoneOS SDK 26.5. The 0.2.0 workflow uses GitHub’s standard Xcode 27 runner to verify the iOS 27 SDK. The app is designed for iPhone 13 and 15 Pro, but iOS 27 and performance on either physical model remain unverified.
 
     ./Scripts/build-unsigned.sh
 
