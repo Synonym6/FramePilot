@@ -66,7 +66,9 @@ cp .build/ui-results/devices.tsv dist/devices.tsv
 # XCTest's full-display attachment is the primary landscape evidence.
 # A focused verification can be selected without deleting the full smoke.
 test_selection=()
-if [[ "${FRAMEPILOT_LANDSCAPE_ONLY:-0}" == "1" ]]; then
+if [[ "${FRAMEPILOT_DEMO_ONLY:-0}" == "1" ]]; then
+  test_selection=(-only-testing:FramePilotUITests/FramePilotUITests/testDemoAndRotation)
+elif [[ "${FRAMEPILOT_LANDSCAPE_ONLY:-0}" == "1" ]]; then
   test_selection=(-only-testing:FramePilotUITests/FramePilotUITests/testLandscapeEvidence)
 fi
 

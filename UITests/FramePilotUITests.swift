@@ -165,9 +165,49 @@ final class FramePilotUITests: XCTestCase {
         revealInSheet(app, toggle)
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
         XCTAssertTrue(toggle.isHittable)
+        XCTAssertTrue(toggle.isEnabled)
         let expected = on ? "1" : "0"
-        if toggle.value as? String != expected { toggle.tap() }
-        waitUntil("Expected switch state \(expected)") { toggle.value as? String == expected }
+        let initialValue = toggle.value as? String
+        let frame = toggle.frame
+        var tapOffset: CGVector?
+        if initialValue != expected {
+            guard let initialValue, ["0", "1"].contains(initialValue),
+                  frame.width > 0, frame.height > 0 else {
+                attach(XCUIScreen.main.screenshot(), name: "switch-invalid-initial-state")
+                XCTFail("Invalid native switch state \(toggle.identifier): \(String(describing: initialValue)), frame \(frame)")
+                return
+            }
+            // iOS 26's center hit point can land on the Liquid Glass switch
+            // track seam without switching. Tap the visible current thumb
+            // exactly once. If XCTest exposes the entire labelled row rather
+            // than the actuator, the switch is at the trailing edge (LTR UI).
+            let actuatorWidth = min(frame.width, frame.width > 80 ? 60 : frame.width)
+            let thumbFraction: CGFloat = initialValue == "1" ? 0.75 : 0.25
+            let x = (frame.width - actuatorWidth + actuatorWidth * thumbFraction) / frame.width
+            let offset = CGVector(dx: x, dy: 0.5)
+            tapOffset = offset
+            toggle.coordinate(withNormalizedOffset: offset).tap()
+        }
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            toggle.value as? String == expected
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [ready], timeout: 10)
+        if result != .completed {
+            attach(XCUIScreen.main.screenshot(), name: "switch-state-failure")
+            let details = XCTAttachment(string: """
+            Switch: \(toggle.identifier)
+            Before: \(String(describing: initialValue))
+            Expected: \(expected)
+            Observed: \(String(describing: toggle.value))
+            Initial frame: \(frame)
+            Final frame: \(toggle.frame)
+            Single-tap normalized offset: \(String(describing: tapOffset))
+            """)
+            details.name = "switch-state-failure-details"
+            details.lifetime = .keepAlways
+            add(details)
+        }
+        XCTAssertEqual(result, .completed, "Expected switch \(toggle.identifier) state \(expected)")
     }
 
     private func assertMonitorLayout(_ app: XCUIApplication, monitor: XCUIElement, landscape: Bool) {

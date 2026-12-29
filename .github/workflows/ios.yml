@@ -34,14 +34,17 @@ jobs:
       - name: Core Swift tests
         run: bash Scripts/test-core.sh
       - name: Build unsigned device IPA
+        if: ${{ !contains(github.event.head_commit.message, '[demo-check]') }}
         run: bash Scripts/build-unsigned.sh
       - uses: actions/upload-artifact@v4
+        if: ${{ !contains(github.event.head_commit.message, '[demo-check]') }}
         with:
           name: FramePilot-unsigned-device-ipa
           path: dist/*.ipa
           if-no-files-found: error
       - name: Build and test simulator
         env:
+          FRAMEPILOT_DEMO_ONLY: ${{ contains(github.event.head_commit.message, '[demo-check]') && '1' || '0' }}
           FRAMEPILOT_LANDSCAPE_ONLY: ${{ contains(github.event.head_commit.message, '[landscape-check]') && '1' || '0' }}
         run: bash Scripts/ui-smoke.sh
       - uses: actions/upload-artifact@v4
