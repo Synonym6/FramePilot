@@ -1,0 +1,26 @@
+# Verification strategy
+
+## Local tests
+- Portable Swift MonitorMathTests: identity/LUT parser, finite-domain validation, 65-point LUT resampling, input range/BOM, chroma key, Rec.709 luma, histogram conservation, zebra, peaking, 180 deterministic random frames, four scopes.
+- CameraWireTests: typed PTP commands, exact-model gating, original real ZV-E10 firmware 2.00 public capture replay, v200/300 property decoder, JPEG slicing, multi-packet transaction, wrong IDs, truncated/error data, 5000 deterministic malformed inputs.
+- MonitorGeometryTests: aspect fit, crop, desqueeze, inverse tap math, iPhone 13/15 Pro logical portrait/landscape (including safe-area style sizes) and malformed dimensions.
+- Native Swift syntax parse Release and DEBUG; Xcode project and scheme structural validation.
+- Independent QA reviewed stale frames, cancellation/epoch races, accidental camera writes, capture destination, overlay/record synchronization, import races and repeated IPA archive integrity. Fixes are included.
+
+## macOS/Simulator
+- GitHub Actions with current available Xcode SDK: build Release generic iOS, verify actual app executable and IPA ZIP, build Debug UI with separate synthetic test chart only in DEBUG.
+- Simulator tests rotate portrait and landscape, open Zebra, toggle and capture screenshots, verify DEMO state and disabled real camera recording. Select iPhone 15 Pro / iPhone 13 if installed, otherwise report actual selected simulator.
+- Simulator does not validate real USB accessory, Wi-Fi camera pairing, or physical GPU/thermal performance.
+
+## Physical validation after signing on iPhone 15 Pro and iPhone 13
+1. Install the signed IPA with the existing sideload method and confirm launch. Check privacy prompts and permissions; deny them once and verify graceful handling.
+2. Camera PC Remote over USB-C (iPhone 15 Pro) or Wi-Fi. Test connection/reconnect/sleep, stale frame, permission denied, wrong endpoint, disconnect during control.
+3. Check actual native dimensions/FPS and 10+ min latency/memory/heat while shooting; no artificial upscaling. Compare USB and Wi-Fi. iPhone 13: use Wi-Fi first; Lightning requires suitable adapter.
+4. Confirm controls read current Sony values, button/record start/stop read back actual state. Test on SD without changing save destination automatically.
+5. Test LUT with grayscale/colour chart, identity and Sony log-to-Rec709 .cube; compare bypass. Check zebra threshold on known luma, peaking on edge, custom guides, waveforms, vectorscope, desqueeze and inspector.
+6. Test monitor MP4 with/without optional mic, sharing and playback, switch camera mode, disconnect during clip, return from background.
+7. Test actual physical tiny/landscape safe-area use, accessibility, Dynamic Type and rotation. File sharing and import should work offline with downloaded LUTs.
+8. Any failed camera capability stays off; collect camera protocol diagnostics and correct from real evidence.
+
+## What cannot be inferred
+Passed portable tests do not establish native SDK compilation, actual camera interoperability, frame rate on a particular iPhone, signing success, or full feature parity with unsupported watch/accessory/content/OSD interfaces.

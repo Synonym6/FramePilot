@@ -1,0 +1,1 @@
+PASS: 1924 viewport geometry assertions

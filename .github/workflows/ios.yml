@@ -1,0 +1,39 @@
+name: Build and verify iOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun simctl list devices available
+      - name: Core Swift tests
+        run: |
+          mkdir -p .build/test
+          swiftc -O FramePilot/Processing/MonitorMath.swift Tests/MonitorMathTests.swift -o .build/test/math
+          .build/test/math
+          swiftc -O FramePilot/Camera/CameraWire.swift Tests/CameraWireTests.swift -o .build/test/wire
+          .build/test/wire
+          swiftc -O FramePilot/UI/MonitorGeometry.swift Tests/MonitorGeometryTests.swift -o .build/test/geometry
+          .build/test/geometry
+      - name: Build unsigned device IPA
+        run: bash Scripts/build-unsigned.sh
+      - name: Build and test simulator
+        run: bash Scripts/ui-smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: FramePilot-build-and-test
+          path: |
+            dist/
+            .build/ui-results/devices.tsv
+          if-no-files-found: warn

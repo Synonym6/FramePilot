@@ -1,0 +1,111 @@
+import Foundation
+@main struct CameraWireTests{
+    static var checks=0
+    static func equal<T:Equatable>(_ a:T,_ b:T,_ name:String){precondition(a==b,name);checks+=1}
+    static func fails(_ name:String,_ block:()throws->Void){do{try block();fatalError(name)}catch{checks+=1}}
+    static func main()throws{
+        let cmd=CameraWire.command(0x1009,params:[0xFFFFC002])
+        equal(Array(cmd),[16,0,0,0,1,0,9,16,0,0,0,0,2,192,255,255],"liveview command framing")
+        let response=Data([12,0,0,0,3,0,1,32,1,0,0,0])
+        equal(try CameraWire.responseCode(response),0x2001,"PTP response")
+        fails("truncated response"){_ = try CameraWire.responseCode(response.prefix(9))}
+        var info=Data();info.fpAppendLE(UInt16(300));info.fpAppendLE(UInt32(1));info.fpAppendLE(UInt16(0xD221));info.fpAppendLE(UInt32(3))
+        [UInt16(0xD2C1),0xD2C2,0xD2E4].forEach{info.fpAppendLE($0)}
+        equal(try CameraWire.controlCodes(info),Set([0xD2C1,0xD2C2,0xD2E4]),"advertised controls")
+        fails("bad controls length"){_ = try CameraWire.controlCodes(info.dropLast(1))}
+        var props=Data();props.fpAppendLE(UInt32(2));props.fpAppendLE(UInt32(0))
+        // v3 ISO property: UINT32, writable and enabled; default/current, factory enum/current enum.
+        props.fpAppendLE(UInt16(0xD21E));props.fpAppendLE(UInt16(6));props.append(contentsOf:[1,1])
+        props.fpAppendLE(UInt32(100));props.fpAppendLE(UInt32(800));props.append(2)
+        props.fpAppendLE(UInt16(3));[UInt32(100),400,800].forEach{props.fpAppendLE($0)}
+        props.fpAppendLE(UInt16(2));[UInt32(400),800].forEach{props.fpAppendLE($0)}
+        // read-only battery
+        props.fpAppendLE(UInt16(0xD218));props.fpAppendLE(UInt16(2));props.append(contentsOf:[0,2,100,81,0])
+        let parsed=try CameraWire.properties(props)
+        equal(parsed.count,2,"property count");equal(parsed[0].value,800,"ISO")
+        equal(parsed[0].options,[400,800],"current enum");equal(parsed[0].writable,true,"ISO permission")
+        equal(parsed[1].displayValue,"81%","battery display");equal(parsed[1].writable,false,"read-only battery")
+        fails("truncated descriptor"){_ = try CameraWire.properties(props.dropLast())}
+        fails("invalid integer width"){_ = try CameraWire.bytes(4,65536)}
+        equal(try CameraWire.touchPosition(0.25,0.25),UInt32(160<<16|120),"touch position")
+        fails("out-of-bounds touch"){_ = try CameraWire.touchPosition(-1,0.3)}
+        fails("NaN touch"){_ = try CameraWire.touchPosition(.nan,0)}
+        equal(Array(try CameraWire.focusNudge(-3)),[0xfd,0xff],"signed focus steps")
+        fails("unsupported MF step"){_ = try CameraWire.focusNudge(5)}
+        let jpeg=Data([0xff,0xd8,0xff,0xe0,0,1,2,3,0xff,0xd9])
+        var object=Data();object.fpAppendLE(UInt32(16));object.fpAppendLE(UInt32(jpeg.count));object.append(Data(repeating:0,count:8));object.append(jpeg);object.append(Data(repeating:0,count:4))
+        equal(CameraWire.jpeg(object),jpeg,"wrapped Sony JPEG")
+        equal(CameraWire.jpeg(jpeg),jpeg,"raw JPEG")
+        equal(CameraWire.jpeg(Data([0xff,0xd8,0xff,0xe0,0,1])),nil,"incomplete JPEG")
+        func ptpString(_ s:String)->Data{
+            var d=Data([UInt8(s.utf16.count+1)]);s.utf16.forEach{d.fpAppendLE($0)};d.fpAppendLE(UInt16(0));return d
+        }
+        var device=Data();device.fpAppendLE(UInt16(100));device.fpAppendLE(UInt32(0x11));device.fpAppendLE(UInt16(100));device.append(ptpString("Sony PTP Extensions"));device.fpAppendLE(UInt16(0))
+        device.fpAppendLE(UInt32(1));device.fpAppendLE(UInt16(0x1001))
+        for _ in 0..<4{device.fpAppendLE(UInt32(0))}
+        device.append(ptpString("Sony Corporation"));let deviceBase=device;device.append(ptpString("ZV-E10"))
+        equal(try CameraWire.deviceInfo(device).model,"ZV-E10","identity gates operations")
+        var wrong=deviceBase;wrong.append(ptpString("ZV-E10M2"));let rejected=wrong
+        fails("do not control ZV-E10 II"){_ = try CameraWire.deviceInfo(rejected)}
+        let req=try CameraIPWire.request(0x1009,tx:8,params:[0xFFFFC002],outbound:false)
+        equal(try CameraIPWire.header(req).type,6,"network command header");equal(req.fpUInt(14,bytes:4),8,"network transaction")
+        fails("invalid packet len"){_ = try CameraIPWire.header(Data([7,0,0,0,6,0,0,0]))}
+        var st=Data();st.fpAppendLE(UInt32(8));st.fpAppendLE(UInt64(4))
+        var d1=Data();d1.fpAppendLE(UInt32(8));d1.append(contentsOf:[0xff,0xd8])
+        var d2=Data();d2.fpAppendLE(UInt32(8));d2.append(contentsOf:[0xff,0xd9])
+        var resp=Data();resp.fpAppendLE(UInt16(0x2001));resp.fpAppendLE(UInt32(8))
+        var tx=CameraIPWire.Accumulator(tx:8)
+        equal(try tx.consume(type:9,body:st),nil,"start data")
+        equal(try tx.consume(type:10,body:d1),nil,"data segment")
+        equal(try tx.consume(type:12,body:d2),nil,"end data")
+        equal(try tx.consume(type:7,body:resp),0x2001,"validated network response")
+        equal(Array(tx.data),[0xff,0xd8,0xff,0xd9],"network fragments joined")
+        fails("duplicate response"){_ = try tx.consume(type:7,body:resp)}
+        fails("wrong transaction"){var x=CameraIPWire.Accumulator(tx:9);_ = try x.consume(type:9,body:st)}
+        fails("premature success"){var x=CameraIPWire.Accumulator(tx:8);_ = try x.consume(type:9,body:st);_ = try x.consume(type:7,body:resp)}
+        // Original ZV-E10, firmware 2.00, physical capture in gphoto2 issue #477.
+        // Fixture contains only SDIO ExtInfo/Properties payload, never image/serial bytes.
+        func hexFixture(_ name:String)throws->Data{
+            let path=URL(fileURLWithPath:#filePath).deletingLastPathComponent().appendingPathComponent("Fixtures").appendingPathComponent(name)
+            let hex=try String(contentsOf:path,encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines)
+            var bytes=[UInt8](),i=hex.startIndex
+            while i<hex.endIndex{let end=hex.index(i,offsetBy:2);guard let b=UInt8(hex[i..<end],radix:16) else{throw CameraWireError.malformed};bytes.append(b);i=end}
+            return Data(bytes)
+        }
+        let realInfo=try hexFixture("zve10-v200-ext-info.hex")
+        let realControls=try CameraWire.controlCodes(realInfo)
+        equal(realControls.count,16,"real ZV-E10 advertised controls")
+        equal(realControls.contains(0xD2C1),true,"real camera half-press")
+        equal(realControls.contains(0xD2E4),false,"camera does not advertise remote touch in v200")
+        let realProps=try CameraWire.properties(hexFixture("zve10-v200-properties.hex"),version:200)
+        let actual=Dictionary(realProps.map{($0.code,$0)},uniquingKeysWith:{_,new in new})
+        equal(actual[0x5007]?.value,560,"real camera aperture")
+        equal(actual[0xD218]?.value,49,"real camera battery")
+        equal(actual[0xD20D]?.value,0x000100FA,"real camera shutter")
+        equal(actual[0x5005]?.writable,false,"legacy protocol writes conservatively disabled")
+        var embedded=Data([0x99,0x88]);var announced=Data();announced.fpAppendLE(UInt32(8));announced.fpAppendLE(UInt32(jpeg.count));announced.append(jpeg);embedded.append(announced)
+        equal(CameraWire.jpeg(embedded.dropFirst(2)),jpeg,"JPEG announced bounds work for nonzero Data indices")
+        // Truncate the actual capture at every offset; parsers must fail closed or return a bounded result.
+        let actualPayload=try hexFixture("zve10-v200-properties.hex")
+        var safeTruncated=0
+        for n in 0..<actualPayload.count {
+            do{let result=try CameraWire.properties(actualPayload.prefix(n),version:200);precondition(result.count<=4096)}catch{}
+            safeTruncated+=1
+        }
+        var state:UInt64=0x5EED
+        func random(_ max:Int)->Int{state=state &* 6364136223846793005 &+ 1;return Int((state>>32)%UInt64(max))}
+        var fuzz=0
+        for _ in 0..<5000 {
+            let bytes=Data((0..<random(256)).map{_ in UInt8(random(256))})
+            do{_ = try CameraWire.properties(bytes)}catch{}
+            do{_ = try CameraWire.controlCodes(bytes)}catch{}
+            do{_ = try CameraWire.responseCode(bytes)}catch{}
+            do{_ = try CameraIPWire.header(bytes)}catch{}
+            do{_ = try CameraWire.deviceInfo(bytes)}catch{}
+            _=CameraWire.jpeg(bytes);fuzz+=1
+        }
+        print("PASS: \(safeTruncated) truncated real descriptor payloads + \(fuzz) malformed deterministic packets without process crash")
+        print("Physical ZV-E10 capture replay: 172-byte capabilities, 1,866-byte properties, \(realProps.count) monitor descriptors.")
+        print("PASS: \(checks) real Swift protocol/validation fixtures")
+    }
+}

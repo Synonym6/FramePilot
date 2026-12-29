@@ -1,0 +1,1 @@
+PASS 575 assertions; 180 deterministic fuzz cases. Linux CPU sample overlay + RGB parade average 2.24 ms at 480x270. Not iPhone GPU/FPS.

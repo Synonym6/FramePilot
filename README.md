@@ -1,2 +1,46 @@
-# FramePilot
-Open-source Sony ZV-E10 iOS field monitor
+# FramePilot — Sony field monitor
+
+**Independent, open-source native iOS field-monitor project**, specifically for the first-generation Sony ZV-E10. It does not contain Sony or Monitor+ proprietary source code, does not require an account, and does not change camera firmware.
+
+**Status:** development preview, pending a successful iOS SDK build and physical camera validation. A passing portable test or simulator is not proof of Sony hardware compatibility. See [feature matrix](Docs/FEATURES.md), [testing plan](Docs/TESTING.md), and [protocol provenance](FramePilot/Camera/Reference/PROVENANCE.md).
+
+## What it does
+
+- USB-C PTP via Apple's ImageCaptureCore, and Wi-Fi Direct / local PTP-IP with an explicit local camera IP. Original-camera identity is checked before any Sony commands.
+- Receives the native original camera Live View JPEG stream; reports real dimensions and incoming FPS. No 4K/60 marketing promise, no upscaling presented as extra camera quality.
+- Exposure controls, battery, autofocus, touch AF and relative focus steps, camera shutter and movie REC **only if the camera actually advertises the relevant controls**. Read-only legacy mode is deliberately conservative.
+- Zebra with adjustable range, False Color with legend, Focus Peaking, RGB/luma histogram, waveform, RGB parade, vectorscope; pre/post-LUT scopes, status and stale-frame feedback.
+- Local library of up to 16 imported standard 3D .cube LUTs (2–65 points, DOMAIN_MIN/MAX or LUT_3D_INPUT_RANGE), intensity, bypass. Uses an explicit display-oriented color space and resamples LUT to device filter limit if needed. No in-camera LUT write.
+- Framing guides, anamorphic desqueeze, zoom, pixel inspector, reference image overlay, green-screen chroma key, interface lock.
+- Local monitoring-feed MP4 recording/preview/share, optional explicit iPhone microphone audio; separate from actual high-resolution movie recording on the camera.
+
+## Подключение (ZV-E10 первого поколения)
+
+1. На камере: Network → Smartphone Connect → Smartphone Connection **Off**; Network → PC Remote Function → PC Remote **On**.
+2. **USB:** выбери PC Remote Cnct Method → USB; используй USB-C кабель с передачей данных. На iPhone 15 Pro разреши доступ камеры/управление/содержимое по запросу iOS. На Lightning iPhone 13 потребуется совместимый USB Camera Adapter с достаточным питанием; рекомендуемый первый тест — Wi-Fi.
+3. **Wi-Fi Direct:** PC Remote Cnct Method → Wi-Fi Direct; открой Wi-Fi Direct Info., подключись в настройках iPhone к указанной сети камеры. В FramePilot введи её локальный IPv4 (проверь адрес роутера в свойствах Wi-Fi). Разреши доступ к локальной сети. Wi-Fi Access Point требует настоящего сопряжения с камерой.
+4. Для фотографирования с телефона установи Still Img. Save Dest. → **Camera Only**. Запись оригинального видео всегда идёт на SD-карту камеры.
+5. Если соединение не проходит, перейди в «Диагностика», проверь режим камеры и разрешения. Не сбрасывай прошивку или настройки наугад.
+
+## Building
+
+Requirements: a Mac with current Xcode and iPhoneOS SDK; Python 3 to regenerate the checked-in Xcode project. Deployment target iOS 17; release aims to support iOS 27 on iPhone 13 and 15 Pro. Actual device performance remains to be verified.
+
+    ./Scripts/build-unsigned.sh
+
+This produces dist/FramePilot-unsigned.ipa only after a genuine iPhoneOS build. The unsigned IPA needs a valid user-controlled iOS signing workflow (e.g. the user's existing sideload tool). Never bypass iOS security or use another person's signing certificate. A source ZIP is not an IPA.
+
+The public GitHub Actions workflow runs portable Swift tests, creates a device IPA, then tests the Debug app in the available iPhone Simulator. Debug test pattern is explicitly marked as synthetic; it is not present in the Release app.
+
+## Testing
+
+    swiftc -O FramePilot/Processing/MonitorMath.swift Tests/MonitorMathTests.swift -o /tmp/framepilot-math
+    /tmp/framepilot-math
+    swiftc -O FramePilot/Camera/CameraWire.swift Tests/CameraWireTests.swift -o /tmp/framepilot-wire
+    /tmp/framepilot-wire
+    swiftc -O FramePilot/UI/MonitorGeometry.swift Tests/MonitorGeometryTests.swift -o /tmp/framepilot-geometry
+    /tmp/framepilot-geometry
+
+The feature matrix separates locally implemented tools, hardware-dependent commands, and intentionally unsupported model features. See [LICENSE](LICENSE), [provenance](FramePilot/Camera/Reference/PROVENANCE.md).
+
+FramePilot is not affiliated with Sony or Monitor+.

@@ -1,0 +1,3 @@
+PASS: 1866 truncated real descriptor payloads + 5000 malformed deterministic packets without process crash
+Physical ZV-E10 capture replay: 172-byte capabilities, 1,866-byte properties, 13 monitor descriptors.
+PASS: 42 real Swift protocol/validation fixtures
