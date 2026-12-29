@@ -2,7 +2,7 @@
 
 **Independent, open-source native iOS field-monitor project**, specifically for the first-generation Sony ZV-E10. It does not contain Sony or Monitor+ proprietary source code, does not require an account, and does not change camera firmware.
 
-**Status:** development preview, pending a successful iOS SDK build and physical camera validation. A passing portable test or simulator is not proof of Sony hardware compatibility. See [feature matrix](Docs/FEATURES.md), [testing plan](Docs/TESTING.md), and [protocol provenance](FramePilot/Camera/Reference/PROVENANCE.md).
+**Status:** native iOS release build and simulator-tested development preview. Physical Sony ZV-E10 validation and installation with your own signing credentials remain pending. A passing portable test or simulator is not proof of Sony hardware compatibility. See [feature matrix](Docs/FEATURES.md), [testing plan](Docs/TESTING.md), and [protocol provenance](FramePilot/Camera/Reference/PROVENANCE.md).
 
 ## What it does
 
@@ -12,7 +12,7 @@
 - Zebra with adjustable range, False Color with legend, Focus Peaking, RGB/luma histogram, waveform, RGB parade, vectorscope; pre/post-LUT scopes, status and stale-frame feedback.
 - Local library of up to 16 imported standard 3D .cube LUTs (2–65 points, DOMAIN_MIN/MAX or LUT_3D_INPUT_RANGE), intensity, bypass. Uses an explicit display-oriented color space and resamples LUT to device filter limit if needed. No in-camera LUT write.
 - Framing guides, anamorphic desqueeze, zoom, pixel inspector, reference image overlay, green-screen chroma key, interface lock.
-- Local monitoring-feed MP4 recording/preview/share, optional explicit iPhone microphone audio; separate from actual high-resolution movie recording on the camera.
+- Local monitoring-feed MP4 recording/preview/share, optional microphone audio with explicit opt-in; separate from actual high-resolution movie recording on the camera.
 
 ## Подключение (ZV-E10 первого поколения)
 
@@ -24,13 +24,15 @@
 
 ## Building
 
-Requirements: a Mac with current Xcode and iPhoneOS SDK; Python 3 to regenerate the checked-in Xcode project. Deployment target iOS 17; release aims to support iOS 27 on iPhone 13 and 15 Pro. Actual device performance remains to be verified.
+Requirements: a Mac with current Xcode and iPhoneOS SDK; Python 3 to regenerate the checked-in Xcode project. Deployment target iOS 17. GitHub Actions currently provides Xcode 26.6 with iPhoneOS SDK 26.5. The app is designed for iPhone 13 and 15 Pro, but iOS 27 and performance on either physical model remain unverified.
 
     ./Scripts/build-unsigned.sh
 
 This produces dist/FramePilot-unsigned.ipa only after a genuine iPhoneOS build. The unsigned IPA needs a valid user-controlled iOS signing workflow (e.g. the user's existing sideload tool). Never bypass iOS security or use another person's signing certificate. A source ZIP is not an IPA.
 
 The public GitHub Actions workflow runs portable Swift tests, creates a device IPA, then tests the Debug app in the available iPhone Simulator. Debug test pattern is explicitly marked as synthetic; it is not present in the Release app.
+
+[Native CI run #4](https://github.com/Synonym6/FramePilot/actions/runs/52607660428) passed: 575 image-math, 51 protocol and 1,924 layout assertions; 1,866 truncated descriptors and 5,000 malformed packet cases; successful unsigned ARM64 iPhoneOS IPA and one expanded XCTest (zero failures) on an iPhone 17 Pro simulator with iOS 26.5. The test exercised Zebra, False Color, Waveform, the LUT import affordance, settings and live portrait/landscape rotation. A separate full-screen/framebuffer screenshot check is used to distinguish XCTest screenshot orientation artifacts from actual layout problems. Real camera compatibility remains a physical test.
 
 ## Testing
 

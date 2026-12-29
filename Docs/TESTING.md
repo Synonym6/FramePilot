@@ -9,8 +9,14 @@
 
 ## macOS/Simulator
 - GitHub Actions with current available Xcode SDK: build Release generic iOS, verify actual app executable and IPA ZIP, build Debug UI with separate synthetic test chart only in DEBUG.
-- Simulator tests rotate portrait and landscape, open Zebra, toggle and capture screenshots, verify DEMO state and disabled real camera recording. Select iPhone 15 Pro / iPhone 13 if installed, otherwise report actual selected simulator.
+- Simulator tests rotate the live app portrait/landscape, open and toggle Zebra and False Color, select Waveform, exercise LUT controls and settings, capture screenshots, verify DEMO state and disabled remote camera operations. Select iPhone 15 Pro / iPhone 13 if installed, otherwise report actual selected simulator.
 - Simulator does not validate real USB accessory, Wi-Fi camera pairing, or physical GPU/thermal performance.
+
+## Verified native baseline
+- GitHub Actions run #4 (commit `fbc0179`) succeeded using Xcode 26.6 / iPhoneOS SDK 26.5. 575 + 51 + 1,924 = 2,550 assertions, plus 1,866 truncated descriptors and 5,000 malformed packet cases.
+- iPhone 17 Pro simulator iOS 26.5: 1 expanded XCTest, 0 failures; raw run #4 application landscape screenshot had an orientation/crop artifact despite geometry checks passing. Full-screen and synchronized framebuffer capture distinguish the two paths.
+- Release IPA is an actual unsigned arm64 iPhoneOS application (minimum iOS 17), not a simulator binary. The actual iOS 27 SDK was unavailable.
+- Results and artifacts: https://github.com/Synonym6/FramePilot/actions/runs/52607660428
 
 ## Physical validation after signing on iPhone 15 Pro and iPhone 13
 1. Install the signed IPA with the existing sideload method and confirm launch. Check privacy prompts and permissions; deny them once and verify graceful handling.
@@ -23,4 +29,4 @@
 8. Any failed camera capability stays off; collect camera protocol diagnostics and correct from real evidence.
 
 ## What cannot be inferred
-Passed portable tests do not establish native SDK compilation, actual camera interoperability, frame rate on a particular iPhone, signing success, or full feature parity with unsupported watch/accessory/content/OSD interfaces.
+Passed portable tests alone do not establish native SDK compilation. Native compilation and passing simulator tests do not establish actual camera interoperability, frame rate on a particular physical iPhone, signing success, or full feature parity with unsupported watch/accessory/content/OSD interfaces.

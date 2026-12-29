@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 final class FramePilotUITests: XCTestCase {
     override func setUp() {
@@ -6,11 +7,118 @@ final class FramePilotUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    private func attach(_ capture: XCUIScreenshot, name: String) {
+        let attachment = XCTAttachment(screenshot: capture)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     private func shot(_ app: XCUIApplication, name: String) {
-        let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = name
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        attach(app.screenshot(), name: name)
+    }
+
+    private func captureLandscape(_ app: XCUIApplication, monitor: XCUIElement) {
+        // App/element screenshots on the prior iOS 26.5 simulator runs had
+        // a landscape-sized PNG, EXIF orientation 8, and a portrait crop of
+        // the rotated view. Use an independent full-screen screenshot, not
+        // an element crop. Do not repair missing pixels or crop the evidence.
+        let window = app.windows.firstMatch
+        var lastWindow = CGRect.zero
+        var lastMonitor = CGRect.zero
+        var stableSince = Date()
+        waitUntil("Landscape frame stable before evidence capture", timeout: 8) {
+            let w = window.frame, m = monitor.frame
+            guard w.width > w.height, m.width > m.height else {
+                stableSince = Date()
+                return false
+            }
+            if w != lastWindow || m != lastMonitor {
+                lastWindow = w
+                lastMonitor = m
+                stableSince = Date()
+                return false
+            }
+            return Date().timeIntervalSince(stableSince) >= 0.35
+        }
+        let rail = app.scrollViews["fp.tools.strip"]
+        if rail.exists && !rail.frame.isEmpty {
+            XCTAssertGreaterThan(rail.frame.midX, monitor.frame.midX,
+                                 "Landscape tool rail must be on the right of the monitor")
+        }
+
+        let fullScreen = XCUIScreen.main.screenshot()
+        attach(fullScreen, name: "03-landscape-screen-raw")
+        let elementCapture = app.screenshot()
+        attach(elementCapture, name: "03-landscape-app-crop-diagnostic")
+
+        // UIImage.size takes orientation metadata into account. Materialize
+        // that visual orientation at the screenshot's original pixel scale,
+        // so viewers ignoring EXIF still see the same full-screen pixels.
+        // If the screen API reports a portrait image, retain the raw image
+        // and independent simulator framebuffer instead of guessing a crop.
+        let source = fullScreen.image
+        var normalized = false
+        if source.size.width > source.size.height {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = source.scale
+            format.opaque = true
+            let upright = UIGraphicsImageRenderer(size: source.size, format: format).image { _ in
+                source.draw(in: CGRect(origin: .zero, size: source.size))
+            }
+            if let data = upright.pngData() {
+                let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+                attachment.name = "03-landscape-demo"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                normalized = true
+            }
+        }
+
+        func imageFacts(_ image: UIImage) -> String {
+            let pixelWidth = image.cgImage?.width ?? 0
+            let pixelHeight = image.cgImage?.height ?? 0
+            return "logical=\(image.size), pixels=\(pixelWidth)x\(pixelHeight), orientation=\(image.imageOrientation.rawValue)"
+        }
+        let layout = XCTAttachment(string: """
+        Device orientation: \(XCUIDevice.shared.orientation.rawValue)
+        App window: \(window.frame)
+        Monitor: \(monitor.frame)
+        Tool rail: \(rail.exists ? String(describing: rail.frame) : "not separately exposed")
+        Camera focus: \(app.buttons["fp.camera.focus"].frame)
+        Camera capture: \(app.buttons["fp.camera.capture"].frame)
+        Camera record: \(app.buttons["fp.camera.record"].frame)
+        Full-screen capture: \(imageFacts(source))
+        App-element capture: \(imageFacts(elementCapture.image))
+        Orientation-only normalized full-screen PNG: \(normalized)
+        """)
+        layout.name = "03-landscape-layout-evidence"
+        layout.lifetime = .keepAlways
+        add(layout)
+
+        // Optional host-side simctl capture is synchronized to this frame;
+        // hold the SAME running app in landscape until the host acknowledges
+        // the token, but cap the wait for standalone XCTest runs.
+        let ready = FileManager.default.temporaryDirectory.appendingPathComponent("FramePilot-landscape-ready.txt")
+        let captured = FileManager.default.temporaryDirectory.appendingPathComponent("FramePilot-landscape-captured.txt")
+        let token = "\(Int(Date().timeIntervalSince1970)) \(UUID().uuidString)"
+        defer {
+            try? FileManager.default.removeItem(at: ready)
+            try? FileManager.default.removeItem(at: captured)
+        }
+        try? FileManager.default.removeItem(at: captured)
+        do {
+            try token.write(to: ready, atomically: true, encoding: .utf8)
+            let deadline = Date().addingTimeInterval(4)
+            while Date() < deadline {
+                if (try? String(contentsOf: captured, encoding: .utf8)) == token { break }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        } catch {
+            // The UI evidence above remains available even when a test
+            // runner's sandbox path cannot be reached by the build host.
+            print("Optional landscape framebuffer marker unavailable: \(error)")
+        }
     }
 
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
@@ -87,7 +195,8 @@ final class FramePilotUITests: XCTestCase {
             guard window.exists, monitor.exists else { return false }
             let frame = window.frame
             guard frame.width > 100 && frame.height > 100 else { return false }
-            return landscape ? frame.width > frame.height : frame.height > frame.width
+            return landscape ? (frame.width > frame.height && monitor.frame.width > monitor.frame.height)
+                             : frame.height > frame.width
         }
         XCTAssertGreaterThan(monitor.frame.width, 100)
         XCTAssertGreaterThan(monitor.frame.height, 100)
@@ -163,6 +272,7 @@ final class FramePilotUITests: XCTestCase {
 
         openTool(app, "scope")
         let waveform = app.buttons["fp.scope.waveform"]
+        revealInSheet(app, waveform)
         XCTAssertTrue(waveform.waitForExistence(timeout: 8))
         XCTAssertTrue(waveform.isHittable)
         waveform.tap()
@@ -208,7 +318,7 @@ final class FramePilotUITests: XCTestCase {
         }
         waitUntil("Processed image after rotation", timeout: 15) { self.processedFrameReady(app) }
         waitUntil("Waveform should survive rotation", timeout: 15) { self.scopeReady(app) }
-        shot(app, name: "03-landscape-demo")
+        captureLandscape(app, monitor: monitor)
 
         XCUIDevice.shared.orientation = .portrait
         assertMonitorLayout(app, monitor: monitor, landscape: false)
