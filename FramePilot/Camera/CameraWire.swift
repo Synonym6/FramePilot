@@ -168,7 +168,13 @@ enum CameraWire {
         let ops=Set(try r.ptpArray16())
         for _ in 0..<4{_ = try r.ptpArray16()}
         let manufacturer=try r.ptpString(),model=try r.ptpString()
-        guard manufacturer.lowercased().contains("sony"),model.trimmingCharacters(in:.whitespacesAndNewlines).uppercased()=="ZV-E10" else{throw CameraWireError.unsupported}
+        // A USB vendor ID is only discovery. Validate standard PTP identity before Sony SDIO.
+        // Tolerate ordinary spacing and an explicit Sony prefix, but never a suffix (M2, II, etc.).
+        let maker=manufacturer.split(whereSeparator:{$0.isWhitespace}).joined(separator:" ").uppercased()
+        let camera=model.split(whereSeparator:{$0.isWhitespace}).joined(separator:" ").uppercased()
+        guard ["SONY","SONY CORPORATION","SONY CORP","SONY CORP."].contains(maker),
+              ["ZV-E10","ZV E10","ZVE10","SONY ZV-E10","SONY ZV E10","SONY ZVE10"].contains(camera)
+        else{throw CameraWireError.unsupported}
         return (model,ops)
     }
     static func touchPosition(_ x:Double,_ y:Double) throws -> UInt32 {

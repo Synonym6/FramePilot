@@ -43,10 +43,19 @@ import Foundation
         var device=Data();device.fpAppendLE(UInt16(100));device.fpAppendLE(UInt32(0x11));device.fpAppendLE(UInt16(100));device.append(ptpString("Sony PTP Extensions"));device.fpAppendLE(UInt16(0))
         device.fpAppendLE(UInt32(1));device.fpAppendLE(UInt16(0x1001))
         for _ in 0..<4{device.fpAppendLE(UInt32(0))}
+        let identityPrefix=device
         device.append(ptpString("Sony Corporation"));let deviceBase=device;device.append(ptpString("ZV-E10"))
         equal(try CameraWire.deviceInfo(device).model,"ZV-E10","identity gates operations")
-        var wrong=deviceBase;wrong.append(ptpString("ZV-E10M2"));let rejected=wrong
-        fails("do not control ZV-E10 II"){_ = try CameraWire.deviceInfo(rejected)}
+        for model in ["ZV-E10M2","ZV-E10 II","SONY ZV-E10M2","ILCE-6400","ZV-E1","ZV-1"]{
+            var wrong=deviceBase;wrong.append(ptpString(model));let rejected=wrong
+            fails("do not control other Sony model: "+model){_ = try CameraWire.deviceInfo(rejected)}
+        }
+        for model in ["ZV E10","ZVE10","  sony ZV-E10  "]{
+            var accepted=deviceBase;accepted.append(ptpString(model))
+            equal(try CameraWire.deviceInfo(accepted).model,model,"first-generation spelling")
+        }
+        var nonSony=identityPrefix;nonSony.append(ptpString("Other Sony-compatible"));nonSony.append(ptpString("ZV-E10"))
+        fails("reject non-Sony manufacturer"){_ = try CameraWire.deviceInfo(nonSony)}
         let req=try CameraIPWire.request(0x1009,tx:8,params:[0xFFFFC002],outbound:false)
         equal(try CameraIPWire.header(req).type,6,"network command header");equal(req.fpUInt(14,bytes:4),8,"network transaction")
         fails("invalid packet len"){_ = try CameraIPWire.header(Data([7,0,0,0,6,0,0,0]))}

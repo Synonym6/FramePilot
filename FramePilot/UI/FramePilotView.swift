@@ -224,6 +224,7 @@ struct FramePilotView: View {
                         .frame(width: 44, height: 44)
                         .background(fpPanel, in: RoundedRectangle(cornerRadius: 13))
                 }.buttonStyle(.plain).accessibilityLabel("Диагностика подключения и настройки")
+                    .accessibilityIdentifier("fp.diagnostics")
             }
             if !locked {
                 Button {
@@ -250,6 +251,7 @@ struct FramePilotView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(locked ? "Разблокировать интерфейс" : "Заблокировать интерфейс")
+            .accessibilityIdentifier("fp.lock")
         }
         .frame(minHeight: 44)
     }
@@ -353,6 +355,9 @@ struct FramePilotView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Изображение с камеры")
+        .accessibilityValue(hasFreshProcessedFrame()
+                            ? (processor.settings.scope != .off && processor.scope != nil ? "Обработанный кадр · Скоп готов" : "Обработанный кадр")
+                            : "Ожидаем обработанный кадр")
         .accessibilityIdentifier("fp.monitor")
     }
 
@@ -378,6 +383,8 @@ struct FramePilotView: View {
                 .resizable()
                 .interpolation(.high)
                 .frame(width: width, height: height)
+                .accessibilityLabel(displayedPreview != nil ? "Обработанный кадр" : "Исходный мониторинговый кадр")
+                .accessibilityIdentifier(displayedPreview != nil ? "fp.preview.processed" : "fp.preview.raw")
             if displayedPreview != nil, let overlay = processor.overlay {
                 Image(uiImage: overlay)
                     .resizable()
@@ -528,6 +535,8 @@ struct FramePilotView: View {
                         .interpolation(.none)
                         .aspectRatio(contentMode: .fit)
                         .frame(height: min(105, max(45, available.height * 0.28)))
+                        .accessibilityLabel("Изображение скопа")
+                        .accessibilityIdentifier("fp.scope.overlay")
                 }
                 .padding(7)
                 .frame(width: min(190, max(100, available.width * 0.38)))
@@ -596,6 +605,7 @@ struct FramePilotView: View {
                     }
                 }
                 .frame(width: 107)
+                .accessibilityIdentifier("fp.tools.strip")
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
@@ -605,6 +615,7 @@ struct FramePilotView: View {
                     }
                     .padding(.vertical, 1)
                 }
+                .accessibilityIdentifier("fp.tools.strip")
             }
         }
         .accessibilityLabel("Инструменты монитора")
@@ -702,6 +713,7 @@ struct FramePilotView: View {
                         }
                     case .falseColor:
                         Toggle("False Color", isOn: $processor.settings.falseColor)
+                            .accessibilityIdentifier("fp.falseColor.toggle")
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         Text("Псевдоцвет отражает яркость кадра и помогает оценить экспозицию. Значения относятся к поступившему изображению.")
@@ -736,9 +748,11 @@ struct FramePilotView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityValue(processor.settings.scope == item.0 ? "Выбрано" : "Не выбрано")
+                                .accessibilityIdentifier("fp.scope.\(item.0.rawValue)")
                             }
                         }
                         Toggle("Анализ после LUT", isOn: $processor.settings.scopesPostLUT)
+                            .accessibilityIdentifier("fp.scope.postLUT")
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         Text("PRE анализирует оригинальный сигнал, POST — результат цветового преобразования.")
@@ -870,6 +884,7 @@ struct FramePilotView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Готово") { activeTool = nil }
+                        .accessibilityIdentifier("fp.sheet.done")
                 }
             }
             .tint(fpAccent)
@@ -1045,6 +1060,7 @@ struct FramePilotView: View {
             .disabled(!connected || locked || !camera.canFocus || camera.isBusy)
             .opacity(connected && camera.canFocus && !camera.isBusy ? 1 : 0.4)
             .accessibilityLabel("Автофокус")
+            .accessibilityIdentifier("fp.camera.focus")
 
             Button {
                 if connected && !locked && camera.canCapture && !camera.isBusy { camera.capture() }
@@ -1058,6 +1074,7 @@ struct FramePilotView: View {
             .disabled(!connected || locked || !camera.canCapture || camera.isBusy)
             .opacity(connected && camera.canCapture && !camera.isBusy ? 1 : 0.4)
             .accessibilityLabel(camera.canCapture ? "Сделать фотографию" : "Удалённый спуск недоступен")
+            .accessibilityIdentifier("fp.camera.capture")
 
             Button {
                 guard connected, !locked, camera.canRecord, !camera.isBusy, let recording = camera.recording else { return }
@@ -1117,6 +1134,7 @@ struct FramePilotView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Диагностика подключения и настройки")
+            .accessibilityIdentifier("fp.diagnostics")
         }
         .frame(minHeight: 44)
     }
@@ -1233,6 +1251,7 @@ struct FramePilotView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Готово") { showConnection = false }
+                        .accessibilityIdentifier("fp.sheet.done")
                 }
             }
             .tint(fpAccent)
@@ -1245,6 +1264,7 @@ struct FramePilotView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Toggle("Не выключать экран при подключении", isOn: $keepAwake)
+                        .accessibilityIdentifier("fp.settings.keepAwake")
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     Divider()
@@ -1288,6 +1308,7 @@ struct FramePilotView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Готово") { showDiagnostics = false }
+                        .accessibilityIdentifier("fp.sheet.done")
                 }
             }
             .tint(fpAccent)
@@ -1417,11 +1438,13 @@ private struct LUTPanel: View {
         VStack(alignment: .leading, spacing: 14) {
             if let name = processor.lutName {
                 Label(name, systemImage: "doc.fill")
+                    .accessibilityIdentifier("fp.lut.selected")
                     .font(.subheadline.weight(.medium))
                     .lineLimit(2)
                     .foregroundStyle(fpAccent)
             } else {
                 Text("LUT не выбран")
+                    .accessibilityIdentifier("fp.lut.none")
                     .font(.subheadline).foregroundStyle(fpMuted)
             }
             if !processor.savedLUTs.isEmpty {
@@ -1447,6 +1470,7 @@ private struct LUTPanel: View {
             }
             if processor.lutLoading {ProgressView("Загрузка LUT…").tint(fpAccent)}
             Toggle("Применить LUT", isOn: $processor.settings.lutEnabled)
+                .accessibilityIdentifier("fp.lut.enabled")
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
                 .disabled(processor.lutName == nil || processor.lutLoading)
@@ -1461,6 +1485,7 @@ private struct LUTPanel: View {
                     .background(fpAccent, in: RoundedRectangle(cornerRadius: 11))
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("fp.lut.import")
             .disabled(processor.lutLoading)
             Button(role: .destructive) {
                 confirmRemoval=true
@@ -1551,11 +1576,11 @@ private struct MonitorClipPanel: View {
             Text("Локальная запись · iPhone").font(.headline)
             Text("Сохраняет мониторинговый видеопоток с LUT, без интерфейса и направляющих. Это не исходное 4K/RAW-видео и не запись на Sony.")
                 .font(.subheadline).foregroundStyle(fpMuted)
-            Toggle("Записать звук микрофона iPhone", isOn: $processor.monitorMicEnabled)
+            Toggle("Записать звук с микрофона", isOn: $processor.monitorMicEnabled)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
                 .disabled(processor.monitorRecording || pending)
-            Text("По умолчанию звук выключен. При включении iOS запросит разрешение на микрофон; аудио самой камеры не передаётся.")
+            Text("По умолчанию звук выключен. При включении iOS запросит разрешение на микрофон и выберет доступный вход; звук по протоколу камеры не передаётся.")
                 .font(.caption).foregroundStyle(fpMuted)
             Button {
                 if processor.monitorRecording { processor.stopMonitorRecording() }

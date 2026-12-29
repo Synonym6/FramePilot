@@ -5,6 +5,7 @@ import Metal
 import AVFoundation
 import ImageIO
 import Combine
+import QuartzCore
 
 private func readBoundedFile(_ url:URL, maximum:Int)throws->Data {
     let h=try FileHandle(forReadingFrom:url)
@@ -200,6 +201,7 @@ struct SavedLUT: Identifiable, Codable, Equatable {
     private var lastClipWriter: MonitorClipWriter?
     private var audioRecorder: AVAudioRecorder?
     private var pendingMicURL: URL?
+    private var pendingMicStart: CFTimeInterval?
     private var micPermissionGeneration=0
     private var lutRevision=0
     private var lutContentVersion=0
@@ -386,15 +388,33 @@ struct SavedLUT: Identifiable, Codable, Equatable {
                 let session=AVAudioSession.sharedInstance()
                 try session.setCategory(.playAndRecord,mode:.default,options:[.defaultToSpeaker])
                 try session.setActive(true);audioSessionActive=true
+                if let builtIn = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                    try? session.setPreferredInput(builtIn)
+                }
+                pendingMicURL=audioURL
                 let recorder=try AVAudioRecorder(url:audioURL,settings:[
                     AVFormatIDKey:kAudioFormatMPEG4AAC,AVSampleRateKey:48000,AVNumberOfChannelsKey:1,AVEncoderAudioQualityKey:AVAudioQuality.high.rawValue
                 ])
-                guard recorder.prepareToRecord(),recorder.record() else {throw MonitorMathError.malformed("Не удалось запустить микрофон.")}
-                pendingMicURL=audioURL;audioRecorder=recorder
+                guard recorder.prepareToRecord() else {throw MonitorMathError.malformed("Не удалось подготовить микрофон.")}
+                audioRecorder=recorder
+                let micStart=CACurrentMediaTime()
+                guard recorder.record() else {throw MonitorMathError.malformed("Не удалось запустить микрофон.")}
+                pendingMicStart=micStart
             }
-            clipGeneration += 1;lastRecordedSequence=lastPreviewSequence;lastClipWriter=writer;monitorRecording=true;writer.append(image)
+            clipGeneration += 1
+            let clipID=clipGeneration
+            writer.onFailure = { [weak self] failure in
+                Task { @MainActor [weak self] in
+                    guard let self, self.clipGeneration==clipID, self.monitorRecording else{return}
+                    self.error=failure.localizedDescription
+                    self.stopMonitorRecording()
+                }
+            }
+            lastRecordedSequence=lastPreviewSequence;lastClipWriter=writer;monitorRecording=true;writer.append(image)
         }catch {
-            preparedWriter?.cancel();audioRecorder?.stop();audioRecorder=nil;pendingMicURL=nil
+            preparedWriter?.cancel();audioRecorder?.stop();audioRecorder=nil
+            if let url=pendingMicURL {try? FileManager.default.removeItem(at:url)}
+            pendingMicURL=nil;pendingMicStart=nil
             deactivateAudio();self.error=error.localizedDescription
         }
     }
@@ -410,7 +430,7 @@ struct SavedLUT: Identifiable, Codable, Equatable {
         monitorRecording=false;monitorFinalizing=true
         let clipID=clipGeneration
         audioRecorder?.stop();audioRecorder=nil
-        let micURL=pendingMicURL;pendingMicURL=nil;deactivateAudio()
+        let micURL=pendingMicURL, micStart=pendingMicStart;pendingMicURL=nil;pendingMicStart=nil;deactivateAudio()
         let writer=lastClipWriter;lastClipWriter=nil
         var task:UIBackgroundTaskIdentifier = .invalid
         @MainActor func endTask(){if task != .invalid{UIApplication.shared.endBackgroundTask(task);task = .invalid}}
@@ -422,18 +442,22 @@ struct SavedLUT: Identifiable, Codable, Equatable {
                 guard let self=self,self.clipGeneration==clipID else{return}
                 defer {self.monitorFinalizing=false}
                 switch result {
-                case .success(let url):
-                    self.lastClip=url
-                    if let micURL=micURL{
-                        do {self.lastClip=try await Self.mergeAudio(video:url,audio:micURL);try? FileManager.default.removeItem(at:micURL)}
-                        catch {self.error="Клип без звука сохранён; объединение аудио не удалось: "+error.localizedDescription}
+                case .success(let clip):
+                    self.lastClip=clip.url
+                    if let micURL=micURL,let micStart=micStart{
+                        do {
+                            let merged=try await Self.mergeAudio(video:clip.url,audio:micURL,offset:micStart-clip.videoStart)
+                            self.lastClip=merged
+                            try? FileManager.default.removeItem(at:clip.url)
+                            try? FileManager.default.removeItem(at:micURL)
+                        }catch {self.error="Клип без звука сохранён; объединение аудио не удалось: "+error.localizedDescription}
                     }
                 case .failure(let error):self.error=error.localizedDescription
                 }
             }
         }
     }
-    private static func mergeAudio(video:URL,audio:URL) async throws->URL {
+    private static func mergeAudio(video:URL,audio:URL,offset:CFTimeInterval) async throws->URL {
         let v=AVURLAsset(url:video),a=AVURLAsset(url:audio)
         let videoTracks=try await v.loadTracks(withMediaType:.video)
         let audioTracks=try await a.loadTracks(withMediaType:.audio)
@@ -444,18 +468,28 @@ struct SavedLUT: Identifiable, Codable, Equatable {
               let ca=composition.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw MonitorMathError.malformed("Не удалось создать дорожки.")}
         try cv.insertTimeRange(CMTimeRange(start:.zero,duration:duration),of:vt,at:.zero)
         cv.preferredTransform=try await vt.load(.preferredTransform)
-        let soundDuration=CMTimeMinimum(duration,audioDuration)
-        try ca.insertTimeRange(CMTimeRange(start:.zero,duration:soundDuration),of:at,at:.zero)
+        guard offset.isFinite else {throw MonitorMathError.malformed("Не удалось синхронизировать звук.")}
+        let delay=CMTime(seconds:max(0,offset),preferredTimescale:48000)
+        let trim=CMTime(seconds:max(0,-offset),preferredTimescale:48000)
+        let soundDuration=CMTimeMinimum(CMTimeSubtract(duration,delay),CMTimeSubtract(audioDuration,trim))
+        guard CMTimeCompare(soundDuration,.zero)>0 else {throw MonitorMathError.malformed("Нет перекрытия аудио и видео.")}
+        try ca.insertTimeRange(CMTimeRange(start:trim,duration:soundDuration),of:at,at:delay)
         guard let exporter=AVAssetExportSession(asset:composition,presetName:AVAssetExportPresetPassthrough) else{throw MonitorMathError.malformed("Экспорт недоступен.")}
         let target=video.deletingPathExtension().appendingPathExtension("audio.mp4")
+        guard !FileManager.default.fileExists(atPath:target.path) else {throw MonitorMathError.malformed("Файл экспорта уже существует.")}
         exporter.outputURL=target;exporter.outputFileType = .mp4
-        try await withCheckedThrowingContinuation { (continuation:CheckedContinuation<Void,Error>) in
-            exporter.exportAsynchronously {
-                if exporter.status == .completed {continuation.resume()}
-                else{continuation.resume(throwing:exporter.error ?? MonitorMathError.malformed("Ошибка экспорта звука."))}
+        do {
+            try await withCheckedThrowingContinuation { (continuation:CheckedContinuation<Void,Error>) in
+                exporter.exportAsynchronously {
+                    if exporter.status == .completed {continuation.resume()}
+                    else{continuation.resume(throwing:exporter.error ?? MonitorMathError.malformed("Ошибка экспорта звука."))}
+                }
             }
+            return target
+        }catch {
+            try? FileManager.default.removeItem(at:target)
+            throw error
         }
-        return target
     }
 
 }
@@ -467,14 +501,15 @@ private final class MonitorClipWriter {
     let adaptor: AVAssetWriterInputPixelBufferAdaptor
     let width: Int, height: Int
     let url: URL
-    let started: CFTimeInterval
+    private var firstFrameAt: CFTimeInterval?
+    var onFailure: ((Error)->Void)?
+    private var reportedFailure=false
     let queue=DispatchQueue(label:"framepilot.clipwriter")
     var lastTime=CMTime.invalid
     private let gate=NSLock()
     private var inFlight=false
     private var finishing=false
     init(width:Int,height:Int) throws {
-        started=CACurrentMediaTime()
         self.width=max(2,width & ~1);self.height=max(2,height & ~1)
         let folder=FileManager.default.urls(for:.documentDirectory,in:.userDomainMask).first!.appendingPathComponent("MonitorClips")
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
@@ -492,15 +527,22 @@ private final class MonitorClipWriter {
         guard writer.startWriting() else {throw writer.error ?? MonitorMathError.malformed("Не удалось начать запись.")}
         writer.startSession(atSourceTime:.zero)
     }
+    private func reportFailure(_ error:Error){
+        guard !reportedFailure else{return};reportedFailure=true;onFailure?(error)
+    }
     func append(_ image:UIImage) {
         guard let cg=image.cgImage else{return}
-        let time=CMTime(seconds:CACurrentMediaTime()-started,preferredTimescale:600)
+        let capturedAt=CACurrentMediaTime()
         gate.lock()
         if inFlight || finishing {gate.unlock();return}
         inFlight=true;gate.unlock()
         queue.async {
             defer {self.gate.lock();self.inFlight=false;self.gate.unlock()}
-            guard self.writer.status == .writing,self.input.isReadyForMoreMediaData,
+            if self.writer.status != .writing {
+                self.reportFailure(self.writer.error ?? MonitorMathError.malformed("Видеоэнкодер остановился."));return
+            }
+            let time=CMTime(seconds:max(0,capturedAt-(self.firstFrameAt ?? capturedAt)),preferredTimescale:600)
+            guard self.input.isReadyForMoreMediaData,
                   (!self.lastTime.isValid || time > self.lastTime),
                   let pool=self.adaptor.pixelBufferPool else{return}
             var pixel:CVPixelBuffer?
@@ -509,7 +551,12 @@ private final class MonitorClipWriter {
             defer{CVPixelBufferUnlockBaseAddress(p,[])}
             guard let ctx=CGContext(data:CVPixelBufferGetBaseAddress(p),width:self.width,height:self.height,bitsPerComponent:8,bytesPerRow:CVPixelBufferGetBytesPerRow(p),space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedFirst.rawValue|CGBitmapInfo.byteOrder32Little.rawValue) else{return}
             ctx.draw(cg,in:CGRect(x:0,y:0,width:self.width,height:self.height))
-            if self.adaptor.append(p,withPresentationTime:time) {self.lastTime=time}
+            if self.adaptor.append(p,withPresentationTime:time) {
+                if self.firstFrameAt == nil { self.firstFrameAt=capturedAt }
+                self.lastTime=time
+            } else if let failure=self.writer.error {
+                self.reportFailure(failure)
+            }
         }
     }
     func cancel() {
@@ -519,13 +566,18 @@ private final class MonitorClipWriter {
             try? FileManager.default.removeItem(at:self.url)
         }
     }
-    func finish(_ completion:@escaping(Result<URL,Error>)->Void) {
+    func finish(_ completion:@escaping(Result<(url:URL,videoStart:CFTimeInterval),Error>)->Void) {
         gate.lock();finishing=true;gate.unlock()
         queue.async {
-            guard self.writer.status == .writing else {completion(.failure(self.writer.error ?? MonitorMathError.malformed("Ошибка записи.")));return}
+            guard self.writer.status == .writing,let origin=self.firstFrameAt else {
+                let error=self.writer.error ?? MonitorMathError.malformed("В клип не попали кадры.")
+                if self.writer.status == .writing || self.writer.status == .unknown {self.writer.cancelWriting()}
+                if self.firstFrameAt == nil {try? FileManager.default.removeItem(at:self.url)}
+                completion(.failure(error));return
+            }
             self.input.markAsFinished()
             self.writer.finishWriting {
-                if self.writer.status == .completed {completion(.success(self.url))}
+                if self.writer.status == .completed {completion(.success((url:self.url,videoStart:origin)))}
                 else {completion(.failure(self.writer.error ?? MonitorMathError.malformed("Не удалось сохранить клип.")))}
             }
         }

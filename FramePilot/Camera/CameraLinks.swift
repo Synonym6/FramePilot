@@ -162,12 +162,53 @@ final class WiFiPTPLink:CameraLink {
     let name:String
     private let host:String
     private let queue=DispatchQueue(label:"framepilot.ptpip")
+    // Network callbacks and CameraSession's cancellation can arrive on different executors.
+    // Keep all lifecycle fields behind one synchronous lock. A closed link cannot reopen.
+    private let lifecycle=NSLock()
     private var cmd:NWConnection?
     private var events:NWConnection?
     private var transaction:UInt32=0
     private var opened=false
+    private var closed=false
+    private var inFlight=false
     private let limit=CameraIPWire.maxPacket
+    // Only the serial Network callback queue accesses this buffer; close creates no new reader.
     private var eventBuffer=Data()
+    private func locked<T>(_ work:()throws->T) rethrows->T {
+        lifecycle.lock();defer{lifecycle.unlock()};return try work()
+    }
+    private func attachCommand(_ c:NWConnection)throws{
+        let accepted=locked{()->Bool in
+            guard !closed,cmd==nil else{return false}
+            cmd=c;return true
+        }
+        guard accepted else{c.cancel();throw CameraWireError.disconnected}
+    }
+    private func attachEvents(_ e:NWConnection,command c:NWConnection)throws{
+        let accepted=locked{()->Bool in
+            guard !closed,cmd===c,events==nil else{return false}
+            events=e;return true
+        }
+        guard accepted else{e.cancel();throw CameraWireError.disconnected}
+    }
+    private func current(_ c:NWConnection)->Bool{locked{!closed && (cmd===c || events===c)}}
+    private func liveCommand(_ c:NWConnection)->Bool{locked{!closed && opened && cmd===c}}
+    private func currentEvents(_ c:NWConnection)->Bool{locked{!closed && events===c}}
+    private func markOpened(_ c:NWConnection,_ e:NWConnection)throws{
+        try locked{
+            guard !closed,cmd===c,events===e else{throw CameraWireError.disconnected}
+            opened=true
+        }
+    }
+    private func beginOperation()throws->(NWConnection,UInt32){
+        try locked{
+            guard !closed,opened,let c=cmd else{throw CameraWireError.disconnected}
+            guard !inFlight else{throw CameraWireError.busy}
+            inFlight=true;transaction &+= 1
+            return (c,transaction)
+        }
+    }
+    private func endOperation(){locked{inFlight=false}}
     init(host:String){self.host=host;self.name="Sony (\(host))"}
     private func channel() -> NWConnection {
         let c=NWConnection(host:NWEndpoint.Host(host),port:NWEndpoint.Port(rawValue:15740)!,using:.tcp)
@@ -176,21 +217,31 @@ final class WiFiPTPLink:CameraLink {
     private func ready(_ c:NWConnection) async throws {
         try Task.checkCancellation()
         let _:Bool=try await cameraAwait(timeout:8){gate in
-            c.stateUpdateHandler={state in
-                switch state{case .ready:gate.finish(.success(true));case .failed(let e):gate.finish(.failure(e));case .cancelled:gate.finish(.failure(CameraWireError.disconnected));default:break}
+            let started=self.locked{()->Bool in
+                guard !self.closed,self.cmd===c || self.events===c else{return false}
+                c.stateUpdateHandler={state in
+                    switch state{case .ready:gate.finish(.success(true));case .failed(let e):gate.finish(.failure(e));case .cancelled:gate.finish(.failure(CameraWireError.disconnected));default:break}
+                }
+                c.start(queue:self.queue);return true
             }
-            c.start(queue:self.queue)
+            if !started{gate.finish(.failure(CameraWireError.disconnected))}
         }
         try Task.checkCancellation()
     }
     private func write(_ data:Data,_ c:NWConnection)async throws{
         try Task.checkCancellation()
         let _:Bool=try await cameraAwait(timeout:5){gate in
-            c.send(content:data,completion:.contentProcessed{error in
-                if let error{gate.finish(.failure(error))}else{gate.finish(.success(true))}
-            })
+            let sent=self.locked{()->Bool in
+                guard !self.closed,self.cmd===c || self.events===c else{return false}
+                c.send(content:data,completion:.contentProcessed{error in
+                    if let error{gate.finish(.failure(error))}else{gate.finish(.success(true))}
+                })
+                return true
+            }
+            if !sent{gate.finish(.failure(CameraWireError.disconnected))}
         }
         try Task.checkCancellation()
+        guard current(c) else{throw CameraWireError.disconnected}
     }
     private func read(_ count:Int,_ c:NWConnection)async throws -> Data{
         guard count>=0,count<=limit else{throw CameraWireError.malformed}
@@ -200,14 +251,20 @@ final class WiFiPTPLink:CameraLink {
             try Task.checkCancellation()
             let n=min(65536,count-result.count)
             let fragment:Data=try await cameraAwait(timeout:6){gate in
-                c.receive(minimumIncompleteLength:1,maximumLength:n){d,_,complete,e in
-                    if let e{gate.finish(.failure(e))}
-                    else if let d,!d.isEmpty{gate.finish(.success(d))}
-                    else if complete{gate.finish(.failure(CameraWireError.disconnected))}
-                    else{gate.finish(.failure(CameraWireError.malformed))}
+                let receiving=self.locked{()->Bool in
+                    guard !self.closed,self.cmd===c || self.events===c else{return false}
+                    c.receive(minimumIncompleteLength:1,maximumLength:n){d,_,complete,e in
+                        if let e{gate.finish(.failure(e))}
+                        else if let d,!d.isEmpty{gate.finish(.success(d))}
+                        else if complete{gate.finish(.failure(CameraWireError.disconnected))}
+                        else{gate.finish(.failure(CameraWireError.malformed))}
+                    }
+                    return true
                 }
+                if !receiving{gate.finish(.failure(CameraWireError.disconnected))}
             }
             try Task.checkCancellation()
+            guard current(c) else{throw CameraWireError.disconnected}
             result.append(fragment)
         }
         return result
@@ -221,8 +278,10 @@ final class WiFiPTPLink:CameraLink {
         return (header.type,try await read(header.bodyLength,c))
     }
     private func drainEvents(_ c:NWConnection){
+        guard currentEvents(c) else{return}
         c.receive(minimumIncompleteLength:1,maximumLength:65536){[weak self] data,_,complete,error in
-            guard let self,!complete,error==nil else{return}
+            guard let self,self.currentEvents(c) else{return}
+            if complete || error != nil {self.close();return}
             if let data {self.eventBuffer.append(data)}
             do {
                 while self.eventBuffer.count>=8{
@@ -231,17 +290,17 @@ final class WiFiPTPLink:CameraLink {
                     guard length<=65536 else{throw CameraWireError.malformed}
                     if self.eventBuffer.count<length{break}
                     self.eventBuffer=Data(self.eventBuffer.dropFirst(length))
-                    if h.type==13{c.send(content:CameraIPWire.packet(14),completion:.contentProcessed{_ in})}
+                    if h.type==13,self.currentEvents(c){c.send(content:CameraIPWire.packet(14),completion:.contentProcessed{_ in})}
                 }
-            }catch{c.cancel();return}
+            }catch{self.close();return}
             self.drainEvents(c)
         }
     }
     func open() async throws {
         do{
             try Task.checkCancellation()
-            let c=channel();cmd=c;try await ready(c)
-            guard cmd===c else{throw CameraWireError.disconnected}
+            let c=channel();try attachCommand(c);try await ready(c)
+            guard current(c) else{throw CameraWireError.disconnected}
             var initBody=Data()
             // Stable per-install ID allows legitimate camera pairing across reconnects.
             let key="FramePilotPTPIdentifier"
@@ -252,24 +311,24 @@ final class WiFiPTPLink:CameraLink {
             initBody.fpAppendLE(UInt16(0));initBody.fpAppendLE(UInt32(0x00010000))
             try await write(packet(1,initBody),c)
             let (type,body)=try await receivePacket(c)
-            guard cmd===c else{throw CameraWireError.disconnected}
+            guard current(c) else{throw CameraWireError.disconnected}
             guard type==2,let connection=body.fpUInt(0,bytes:4) else{throw CameraWireError.unsupported}
-            let e=channel();events=e;try await ready(e)
-            guard cmd===c,events===e else{throw CameraWireError.disconnected}
+            let e=channel();try attachEvents(e,command:c);try await ready(e)
+            guard current(c),currentEvents(e) else{throw CameraWireError.disconnected}
             var eventBody=Data();eventBody.fpAppendLE(UInt32(connection))
             try await write(packet(3,eventBody),e)
             let (eventType,_)=try await receivePacket(e)
-            guard cmd===c,events===e else{throw CameraWireError.disconnected}
+            guard current(c),currentEvents(e) else{throw CameraWireError.disconnected}
             guard eventType==4 else{throw CameraWireError.unsupported}
-            drainEvents(e);opened=true
+            try markOpened(c,e);drainEvents(e)
             _ = try await send(0x1002,params:[1],out:nil).checked()
         }catch{close();throw error}
     }
     func send(_ op:UInt16,params:[UInt32],out:Data?)async throws->CameraReply{
         try Task.checkCancellation()
-        guard opened,let c=cmd,params.count<=5 else{throw CameraWireError.disconnected}
-        transaction &+= 1
-        let tx=transaction
+        guard params.count<=5 else{throw CameraWireError.malformed}
+        let (c,tx)=try beginOperation()
+        defer{endOperation()}
         do{
             try await write(CameraIPWire.request(op,tx:tx,params:params,outbound:out != nil),c)
             if let out{
@@ -280,14 +339,23 @@ final class WiFiPTPLink:CameraLink {
             }
             var accumulator=CameraIPWire.Accumulator(tx:tx)
             for _ in 0..<4096{
-                try Task.checkCancellation();guard opened,cmd===c else{throw CameraWireError.disconnected}
+                try Task.checkCancellation();guard liveCommand(c) else{throw CameraWireError.disconnected}
                 let (type,body)=try await receivePacket(c)
-                guard opened,cmd===c else{throw CameraWireError.disconnected}
+                guard liveCommand(c) else{throw CameraWireError.disconnected}
                 if type==13 {try await write(packet(14),c);continue}
                 if let code=try accumulator.consume(type:type,body:body){return .init(code:code,data:accumulator.data)}
             }
             throw CameraWireError.malformed
         }catch{close();throw error}
     }
-    func close(){opened=false;cmd?.cancel();events?.cancel();cmd=nil;events=nil}
+    func close(){
+        let sockets=locked{()->(NWConnection?,NWConnection?) in
+            if closed{return (nil,nil)}
+            closed=true;opened=false
+            let result=(cmd,events);cmd=nil;events=nil
+            return result
+        }
+        // Cancel outside the lock: cancellation may trigger completion callbacks.
+        sockets.0?.cancel();sockets.1?.cancel()
+    }
 }
