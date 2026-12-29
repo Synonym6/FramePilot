@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 /// Shared viewport math for true aspect-fit, anamorphic presentation,
 /// pinch zoom and reverse mapping of tap coordinates to camera space.
@@ -24,7 +27,9 @@ struct MonitorGeometry {
         self.viewport = v
         self.fitSize = CGSize(width: w, height: h)
         self.zoom = z
-        self.imageRect = CGRect(x: (v.width - zw) * 0.5, y: (v.height - zh) * 0.5, width: zw, height: zh)
+        let x: CGFloat = (v.width - zw) / 2
+        let y: CGFloat = (v.height - zh) / 2
+        self.imageRect = CGRect(x: x, y: y, width: zw, height: zh)
     }
 
     /// Top-left origin, normalized [0,1] coordinates; black bars and points
