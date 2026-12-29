@@ -346,7 +346,10 @@ struct SavedLUT: Identifiable, Codable, Equatable {
             c.draw(tile,in:CGRect(x:0,y:0,width:1,height:1));return true
         }
         guard ok else{return nil}
-        let luma=Int((0.2126*Double(bytes[0])+0.7152*Double(bytes[1])+0.0722*Double(bytes[2]))/255*100)
+        let r: Double = 0.2126 * Double(bytes[0])
+        let g: Double = 0.7152 * Double(bytes[1])
+        let b: Double = 0.0722 * Double(bytes[2])
+        let luma = Int((r + g + b) * (100.0 / 255.0))
         return String(format:"#%02X%02X%02X · %d IRE",bytes[0],bytes[1],bytes[2],luma)
     }
     func clearLUT() {
