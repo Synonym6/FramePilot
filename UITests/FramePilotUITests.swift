@@ -271,6 +271,116 @@ final class FramePilotUITests: XCTestCase {
         shot(app, name: "06-camera-property-step")
     }
 
+    private func revealPropertyControl(_ app: XCUIApplication, _ target: XCUIElement) {
+        let identifiedStrip = app.scrollViews["fp.properties.strip"]
+        let matchingStrip = element(app, "fp.properties.strip")
+        for attempt in 0..<12 {
+            if target.exists && target.isHittable { return }
+            // SwiftUI can expose a horizontal ScrollView as a generic element
+            // rather than a scroll view. Fall back only to a short horizontal
+            // rail, never the main monitor or the vertical landscape tools.
+            let strip: XCUIElement?
+            if identifiedStrip.exists && identifiedStrip.isHittable { strip = identifiedStrip }
+            else if matchingStrip.exists && matchingStrip.isHittable { strip = matchingStrip }
+            else {
+                strip = app.scrollViews.allElementsBoundByIndex.first {
+                    $0.isHittable && $0.frame.height >= 40 && $0.frame.height < 95 &&
+                    $0.frame.width > $0.frame.height * 2
+                }
+            }
+            guard let strip else { break }
+            if attempt < 6 { strip.swipeLeft() } else { strip.swipeRight() }
+        }
+        XCTAssertTrue(target.waitForExistence(timeout: 10), "Camera property control missing")
+        XCTAssertTrue(target.isHittable, "Camera property control must be reachable")
+    }
+
+    private func revealPropertyOption(_ app: XCUIApplication, _ target: XCUIElement) {
+        let list = element(app, "fp.property.options")
+        for _ in 0..<12 {
+            if target.exists && target.isHittable { return }
+            if list.exists && list.isHittable { list.swipeUp() }
+            else {
+                // In a compact landscape sheet the list may be an AX table or
+                // collection view rather than a generic ScrollView.
+                let candidates = app.tables.allElementsBoundByIndex + app.collectionViews.allElementsBoundByIndex
+                if let nativeList = candidates.filter({ $0.isHittable && $0.frame.height > 100 })
+                    .max(by: { $0.frame.height < $1.frame.height }) {
+                    nativeList.swipeUp()
+                } else {
+                    app.swipeUp()
+                }
+            }
+        }
+        XCTAssertTrue(target.waitForExistence(timeout: 10), "Advertised camera option missing")
+        XCTAssertTrue(target.isHittable, "Advertised camera option must be reachable")
+    }
+
+    func testCameraPropertyChoicesLandscape() throws {
+        let app = XCUIApplication()
+        // Local UI fixtures only. No camera, no permission prompt and no
+        // transport connection. The app must remain disconnected.
+        app.launchArguments = ["--ui-property-fixtures"]
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        defer {
+            app.terminate()
+            XCUIDevice.shared.orientation = .portrait
+        }
+        XCTAssertTrue(element(app, "fp.property.fixture").waitForExistence(timeout: 20))
+        let monitor = element(app, "fp.monitor")
+        XCTAssertTrue(monitor.waitForExistence(timeout: 15))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        assertMonitorLayout(app, monitor: monitor, landscape: true)
+
+        let iso = app.buttons["fp.property.d21e"]
+        revealPropertyControl(app, iso)
+        XCTAssertEqual(iso.value as? String, "100")
+        let done = app.buttons["fp.property.done"]
+        iso.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 15))
+        let same = app.buttons["fp.property.d21e.option.100"]
+        revealPropertyOption(app, same)
+        same.tap()
+        waitUntil("Current ISO selection dismisses sheet", timeout: 20) { !done.exists }
+        waitUntil("Current ISO is unchanged and visible", timeout: 20) {
+            iso.isHittable && iso.value as? String == "100"
+        }
+
+        // Open the same long, independent numeric list after rotation.
+        // ISO 800 is beyond the first visible rows of a landscape sheet.
+        iso.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 15))
+        let iso800 = app.buttons["fp.property.d21e.option.800"]
+        revealPropertyOption(app, iso800)
+        attach(XCUIScreen.main.screenshot(), name: "07-landscape-iso-options")
+        iso800.tap()
+        waitUntil("One ISO row tap dismisses landscape selector", timeout: 20) { !done.exists }
+        waitUntil("Landscape ISO selection applied", timeout: 20) { iso.value as? String == "800" }
+
+        // Shutter duration is sorted as a rational, not the encoded integer.
+        let shutter = app.buttons["fp.property.d20d"]
+        revealPropertyControl(app, shutter)
+        XCTAssertEqual(shutter.value as? String, "1/50")
+        shutter.tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 15))
+        let slower = app.buttons["fp.property.d20d.option." + String(0x10019)]
+        revealPropertyOption(app, slower)
+        slower.tap()
+        waitUntil("One shutter row tap dismisses landscape selector", timeout: 20) { !done.exists }
+        waitUntil("Shutter selection applied", timeout: 20) { shutter.value as? String == "1/25" }
+        let shutterNext = app.buttons["fp.property.d20d.next"]
+        XCTAssertTrue(shutterNext.waitForExistence(timeout: 10))
+        XCTAssertFalse(shutterNext.isEnabled, "Cannot step beyond slowest advertised duration")
+        let shutterPrevious = app.buttons["fp.property.d20d.previous"]
+        revealPropertyControl(app, shutterPrevious)
+        XCTAssertTrue(shutterPrevious.isEnabled)
+        shutterPrevious.tap()
+        waitUntil("Shutter previous step is exactly one advertised choice", timeout: 20) {
+            shutter.value as? String == "1/50"
+        }
+    }
+
     func testConnectionChoices() throws {
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
@@ -285,6 +395,23 @@ final class FramePilotUITests: XCTestCase {
             XCTAssertTrue(button.waitForExistence(timeout: 15), "Missing connection path: \(id)")
             XCTAssertTrue(button.isEnabled)
         }
+        // Expand smartphone-specific manual IP separately from PC Remote.
+        // Check the field and the disabled empty submit, without connecting.
+        let disclosureButton = app.buttons["Указать IP камеры вручную"]
+        let disclosure = disclosureButton.exists ? disclosureButton :
+            app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Указать IP камеры вручную")).firstMatch
+        revealInSheet(app, disclosure)
+        XCTAssertTrue(disclosure.waitForExistence(timeout: 15), "Smartphone manual IP disclosure missing")
+        XCTAssertTrue(disclosure.isHittable)
+        disclosure.tap()
+        let smartphoneManual = app.textFields["fp.connect.smartphone.ip"]
+        revealInSheet(app, smartphoneManual)
+        XCTAssertTrue(smartphoneManual.waitForExistence(timeout: 15), "Smartphone manual IP field missing")
+        XCTAssertTrue(smartphoneManual.isHittable)
+        let smartphoneSubmit = app.buttons["Подключиться к смартфонному режиму"]
+        revealInSheet(app, smartphoneSubmit)
+        XCTAssertTrue(smartphoneSubmit.waitForExistence(timeout: 15))
+        XCTAssertFalse(smartphoneSubmit.isEnabled, "Empty smartphone IP must not initiate network access")
         let manual = app.textFields["fp.connect.manualip"]
         revealInSheet(app, manual)
         XCTAssertTrue(manual.waitForExistence(timeout: 15), "Manual IP must remain available")

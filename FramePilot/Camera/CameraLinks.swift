@@ -168,7 +168,7 @@ final class WiFiPTPLink:CameraLink {
     private let lifecycle=NSLock()
     private var cmd:NWConnection?
     private var events:NWConnection?
-    private var transaction:UInt32=0
+    private var transaction=CameraIPWire.TransactionClock()
     private var opened=false
     private var closed=false
     private var inFlight=false
@@ -201,12 +201,12 @@ final class WiFiPTPLink:CameraLink {
             opened=true
         }
     }
-    private func beginOperation()throws->(NWConnection,UInt32){
+    private func beginOperation(_ op:UInt16)throws->(NWConnection,UInt32){
         try locked{
             guard !closed,opened,let c=cmd else{throw CameraWireError.disconnected}
             guard !inFlight else{throw CameraWireError.busy}
-            inFlight=true;transaction &+= 1
-            return (c,transaction)
+            inFlight=true
+            return (c,transaction.next(operation:op,smartphone:wifiOnly))
         }
     }
     private func endOperation(){locked{inFlight=false}}
@@ -219,7 +219,8 @@ final class WiFiPTPLink:CameraLink {
     }
     private func ready(_ c:NWConnection) async throws {
         try Task.checkCancellation()
-        let _:Bool=try await cameraAwait(timeout:8){gate in
+        // The first local-network permission sheet may take longer than a TCP timeout.
+        let _:Bool=try await cameraAwait(timeout:wifiOnly ? 20 : 8){gate in
             let started=self.locked{()->Bool in
                 guard !self.closed,self.cmd===c || self.events===c else{return false}
                 c.stateUpdateHandler={state in
@@ -315,22 +316,25 @@ final class WiFiPTPLink:CameraLink {
             try await write(packet(1,initBody),c)
             let (type,body)=try await receivePacket(c)
             guard current(c) else{throw CameraWireError.disconnected}
-            guard type==2,let connection=body.fpUInt(0,bytes:4) else{throw CameraWireError.unsupported}
+            guard type==2,(!wifiOnly || body.count>=24),let connection=body.fpUInt(0,bytes:4) else{throw CameraWireError.unsupported}
             let e=channel();try attachEvents(e,command:c);try await ready(e)
             guard current(c),currentEvents(e) else{throw CameraWireError.disconnected}
             var eventBody=Data();eventBody.fpAppendLE(UInt32(connection))
             try await write(packet(3,eventBody),e)
-            let (eventType,_)=try await receivePacket(e)
+            let (eventType,eventBodyReply)=try await receivePacket(e)
             guard current(c),currentEvents(e) else{throw CameraWireError.disconnected}
-            guard eventType==4 else{throw CameraWireError.unsupported}
+            guard eventType==4,(!wifiOnly || eventBodyReply.isEmpty) else{throw CameraWireError.unsupported}
             try markOpened(c,e);drainEvents(e)
-            _ = try await send(0x1002,params:[1],out:nil).checked()
+            // Smartphone Connection starts with GetDeviceInfo outside a PTP
+            // session. The caller validates model and capabilities before OpenSession.
+            // Preserve the existing PC Remote path until separately tested.
+            if !wifiOnly { _ = try await send(0x1002,params:[1],out:nil).checked() }
         }catch{close();throw error}
     }
     func send(_ op:UInt16,params:[UInt32],out:Data?)async throws->CameraReply{
         try Task.checkCancellation()
         guard params.count<=5 else{throw CameraWireError.malformed}
-        let (c,tx)=try beginOperation()
+        let (c,tx)=try beginOperation(op)
         defer{endOperation()}
         do{
             try await write(CameraIPWire.request(op,tx:tx,params:params,outbound:out != nil),c)

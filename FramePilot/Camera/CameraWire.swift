@@ -215,6 +215,18 @@ enum CameraWire {
 // Pure PTP/IP framing/transaction decoder; used by the real TCP client and portable regression tests.
 enum CameraIPWire {
     static let maxPacket=32*1024*1024
+    /// RawLab's independently tested ZV-E10 Smartphone Connection profile
+    /// reads identity before OpenSession; OpenSession uses transaction zero
+    /// and resets the transaction counter. PC Remote keeps its existing numbering.
+    /// https://github.com/dancancer/RawLab/blob/development/RawLabAndroid/app/src/main/java/com/rawlab/android/camera/protocol/SonyTetherSession.java
+    struct TransactionClock {
+        private var value:UInt32=0
+        mutating func next(operation:UInt16,smartphone:Bool)->UInt32{
+            if smartphone && operation==0x1002{value=0;return 0}
+            value &+= 1
+            return value
+        }
+    }
     static func packet(_ type:UInt32,_ body:Data=Data())->Data{
         var d=Data();d.fpAppendLE(UInt32(8+body.count));d.fpAppendLE(type);d.append(body);return d
     }

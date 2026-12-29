@@ -46,8 +46,9 @@ The public GitHub Actions workflow runs portable Swift tests, creates a device I
 
 [Native CI run #4](https://github.com/Synonym6/FramePilot/actions/runs/52607660428) passed: 575 image-math, 51 protocol and 1,924 layout assertions; 1,866 truncated descriptors and 5,000 malformed packet cases; successful unsigned ARM64 iPhoneOS IPA and one expanded XCTest (zero failures) on an iPhone 17 Pro simulator with iOS 26.5. The test exercised Zebra, False Color, Waveform, the LUT import affordance, settings and live portrait/landscape rotation. A separate focused full-display screenshot and geometry check distinguishes XCTest screenshot orientation artifacts from actual layout problems; the default workflow retains the expanded test. [Run #7](https://github.com/Synonym6/FramePilot/actions/runs/52621309299) passed all three expanded simulator tests on iOS 26.5. A user confirmed USB operation with a real ZV-E10. Smartphone Wi-Fi, actual camera setting readback and sustained monitor performance remain hardware tests.
 
-## 0.3.0 changes
+## 0.3.0–0.3.1 changes
 - Camera settings open in independently scrolling selection sheets. One tap selects the advertised value; step arrows use the actual camera list and wait for confirmation. No synthetic exposure values in Release.
+- 0.3.1 follows the original ZV-E10 Smartphone Connection session order (identity before opening session, transaction zero, legacy initialization delay), based on independently documented hardware behavior. The USB transport remains unchanged.
 - Wi-Fi candidate selection follows the active local interface and gateway, without arbitrary network scans. A manual smartphone-mode address remains separate from PC Remote.
 - LUT imports no longer block the preview queue; failed imports preserve a working LUT, and inactive copies can be removed after confirmation. The most recent saved monitor clip can be reopened after relaunch.
 - Device IPA now undergoes platform and bundle verification before artifact upload.

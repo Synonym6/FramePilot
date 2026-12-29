@@ -185,6 +185,9 @@ enum CameraStatus: Equatable {
         let identity=try CameraWire.deviceInfo(try await send(l,id,0x1001));model=identity.model
         if smartphoneHost != nil {
             guard Set<UInt16>([0x1002,0x9201,0x9202,0x9209]).isSubset(of:identity.operations) else{throw CameraWireError.unsupported}
+            // Hardware-verified ZV-E10 2.02 Smartphone Connection sequence:
+            // standard identity read -> OpenSession tx 0 -> SDIO remote handshake.
+            _ = try await send(l,id,0x1002,[1])
         }
         _ = try await send(l,id,0x9201,[1,0,0])
         _ = try await send(l,id,0x9201,[2,0,0])
@@ -212,6 +215,13 @@ enum CameraStatus: Equatable {
         protocolVersion=UInt16(version)
         controls=try CameraWire.controlCodes(info)
         _ = try await send(l,id,0x9201,[3,0,0])
+        if smartphoneHost != nil {
+            // The independently tested legacy Smartphone Connection profile
+            // allows remote initialization to settle before first properties read.
+            diagnostic="Камера найдена; ждём завершения инициализации Smartphone Connection."
+            try await Task.sleep(nanoseconds:3_500_000_000)
+            try ensureActive(id)
+        }
         try await refresh(l,id)
         // Set only the camera's advertised PC-remote control priority when offered.
         if smartphoneHost == nil,let p=allProperties[0xD25A],p.writable,p.options.contains(1),p.value != 1{

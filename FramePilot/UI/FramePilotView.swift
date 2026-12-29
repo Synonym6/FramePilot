@@ -32,6 +32,7 @@ struct FramePilotView: View {
     @State private var discoveryTask: Task<Void, Never>?
     @State private var activeTool: MonitorTool?
     @State private var selectedProperty: PropertySelection?
+    @State private var propertySelectionError: String?
     @State private var pendingProperty: UInt16?
     #if DEBUG
     @State private var fixtureProperties = FramePilotView.makePropertyFixtures()
@@ -1049,6 +1050,7 @@ struct FramePilotView: View {
                             HStack(spacing: 1) {
                                 propertyStepButton(property, direction: -1)
                                 Button {
+                                    propertySelectionError = nil
                                     selectedProperty = PropertySelection(code: property.code)
                                 } label: {
                                     parameterLabel(name: property.name, value: property.displayValue, writable: true, pending: pendingProperty == property.code)
@@ -1117,7 +1119,11 @@ struct FramePilotView: View {
             // the supported options while this view was on screen.
             guard let latest = shownProperties.first(where: { $0.code == property.code }),
                   let option = neighbor(latest, direction: direction) else { return }
-            applyProperty(code: latest.code, option: option)
+            if applyProperty(code: latest.code, option: option) {
+                propertySelectionError = nil
+            } else if selectedProperty?.code == latest.code {
+                propertySelectionError = "Значение сейчас недоступно. Проверьте текущие настройки камеры."
+            }
         } label: {
             Image(systemName: direction < 0 ? "chevron.down" : "chevron.up")
                 .font(.system(size: 13, weight: .semibold))
@@ -1131,24 +1137,27 @@ struct FramePilotView: View {
         .accessibilityIdentifier(propertyID(property.code) + (direction < 0 ? ".previous" : ".next"))
     }
 
-    private func applyProperty(code: UInt16, option: UInt64) {
+    @discardableResult
+    private func applyProperty(code: UInt16, option: UInt64) -> Bool {
         guard propertyEditingEnabled,
               let property = shownProperties.first(where: { $0.code == code }),
-              property.writable, property.options.contains(option), property.value != option else { return }
+              property.writable, property.options.contains(option) else { return false }
+        if property.value == option { return true }
         #if DEBUG
         if propertyFixturesEnabled {
             // Isolated UI test fixture. It never feeds CameraSession or
             // advertises a real connection, and is absent from Release.
-            if let index = fixtureProperties.firstIndex(where: { $0.code == code }) {
-                fixtureProperties[index] = CameraProperty(code: property.code, name: property.name, value: option,
-                    options: property.options, writable: property.writable, dataType: property.dataType, textValue: property.textValue)
-            }
-            return
+            guard let index = fixtureProperties.firstIndex(where: { $0.code == code }) else { return false }
+            fixtureProperties[index] = CameraProperty(code: property.code, name: property.name, value: option,
+                options: property.options, writable: property.writable, dataType: property.dataType, textValue: property.textValue)
+            return true
         }
         #endif
-        guard connected else { return }
+        guard connected else { return false }
         camera.setProperty(property, value: option)
-        if camera.isBusy { pendingProperty = property.code }
+        guard camera.isBusy else { return false }
+        pendingProperty = property.code
+        return true
     }
 
     private func propertySheet(_ code: UInt16) -> some View {
@@ -1173,12 +1182,23 @@ struct FramePilotView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .background(fpPanel)
+                    if let propertySelectionError {
+                        Label(propertySelectionError, systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                    }
                     ScrollViewReader { proxy in
                         List {
                             ForEach(options, id: \.self) { option in
                                 Button {
-                                    applyProperty(code: code, option: option)
-                                    selectedProperty = nil
+                                    if applyProperty(code: code, option: option) {
+                                        propertySelectionError = nil
+                                        selectedProperty = nil
+                                    } else {
+                                        propertySelectionError = "Значение сейчас недоступно. Проверьте текущие настройки камеры."
+                                    }
                                 } label: {
                                     HStack {
                                         Text(property.label(for: option))

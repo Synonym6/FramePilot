@@ -4,6 +4,19 @@ import Foundation
     static func equal<T:Equatable>(_ a:T,_ b:T,_ name:String){precondition(a==b,name);checks+=1}
     static func fails(_ name:String,_ block:()throws->Void){do{try block();fatalError(name)}catch{checks+=1}}
     static func main()throws{
+        // Original Sony Smartphone Connection PTP/IP sequence: identity
+        // before opening a session, OpenSession tx0, then fresh command IDs.
+        var mobileClock=CameraIPWire.TransactionClock()
+        let mobileOps:[UInt16]=[0x1001,0x1002,0x9201,0x9201,0x9202,0x9201,0x9209]
+        let sequence=mobileOps.map{mobileClock.next(operation:$0,smartphone:true)}
+        equal(sequence,[1,0,1,2,3,4,5],"smartphone OpenSession resets PTP/IP transaction")
+        let sessionRequest=try CameraIPWire.request(0x1002,tx:sequence[1],params:[1],outbound:false)
+        equal(sessionRequest.fpUInt(12,bytes:2),UInt64(0x1002),"OpenSession opcode")
+        equal(sessionRequest.fpUInt(14,bytes:4),UInt64(0),"OpenSession transaction zero")
+        equal(sessionRequest.fpUInt(18,bytes:4),UInt64(1),"OpenSession session ID")
+        var desktopClock=CameraIPWire.TransactionClock()
+        equal(desktopClock.next(operation:0x1002,smartphone:false),1,"preserve PC Remote transaction numbering")
+        equal(desktopClock.next(operation:0x1001,smartphone:false),2,"preserve PC Remote sequence")
         let cmd=CameraWire.command(0x1009,params:[0xFFFFC002])
         equal(Array(cmd),[16,0,0,0,1,0,9,16,0,0,0,0,2,192,255,255],"liveview command framing")
         let response=Data([12,0,0,0,3,0,1,32,1,0,0,0])
