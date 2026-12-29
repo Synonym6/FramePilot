@@ -207,6 +207,26 @@ final class FramePilotUITests: XCTestCase {
         return (monitor.value as? String ?? "").contains("Скоп готов") || element(app, "fp.scope.overlay").exists
     }
 
+    func testConnectionChoices() throws {
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        defer { app.terminate() }
+        let open = app.buttons["fp.connect.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 30))
+        open.tap()
+        for id in ["fp.connect.usb", "fp.connect.qr", "fp.connect.smartphone"] {
+            let button = app.buttons[id]
+            revealInSheet(app, button)
+            XCTAssertTrue(button.waitForExistence(timeout: 15), "Missing connection path: \(id)")
+            XCTAssertTrue(button.isEnabled)
+        }
+        let manual = app.textFields["fp.connect.manualip"]
+        revealInSheet(app, manual)
+        XCTAssertTrue(manual.waitForExistence(timeout: 15), "Manual IP must remain available")
+        shot(app, name: "05-connection-options")
+    }
+
     func testLandscapeEvidence() throws {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-demo"]

@@ -16,6 +16,17 @@
 
 ## Подключение (ZV-E10 первого поколения)
 
+### Новый режим «Подключение к смартфону» (0.2.0)
+
+1. На Sony включи Сеть → Подкл. смартфона → Соединение.
+2. В FramePilot выбери «Подключение по QR» и отсканируй QR на камере. При разрешённой Hotspot Configuration iOS спросит, можно ли подключиться к сети камеры. Если подпись приложения не даёт entitlement (обычная бесплатная установка IPA использует fallback), выбери сеть DIRECT в настройках Wi‑Fi, вставь пароль, скопированный из QR, и вернись в приложение. Можно сразу подключиться к сети Sony вручную, затем нажать «Я уже подключён к Wi-Fi камеры».
+3. FramePilot определит локальный адрес камеры, проверит модель и откроет PTP/IP + HTTP Live View. Исходный поток 640×424 был независимо подтверждён для ZV-E10/2.02 в открытом проекте [RawLab](https://github.com/dancancer/RawLab/blob/development/docs/design/camera-transfer/wireless-tethering.md); FramePilot ещё должен быть проверен на реальной камере в этом режиме.
+4. В смартфонном режиме доступны инструменты мониторинга и поддерживаемые значения камеры; удалённые команды изменения настроек/записи пока отключены, пока их поведение не подтверждено на реальном ZV-E10. USB и ручной IP (PC Remote) сохранены ниже.
+
+Для собственной подписи Xcode с разрешённым профилем можно включить Hotspot Configuration (`FramePilot/HotspotConfiguration.entitlements`). Обычный unsigned IPA не требует этого entitlement: профиль без возможности автоприсоединения поддерживает ручной Wi-Fi fallback.
+
+### USB / Wi-Fi PC Remote (прежний способ)
+
 1. На камере: Network → Smartphone Connect → Smartphone Connection **Off**; Network → PC Remote Function → PC Remote **On**.
 2. **USB:** выбери PC Remote Cnct Method → USB; используй USB-C кабель с передачей данных. На iPhone 15 Pro разреши доступ камеры/управление/содержимое по запросу iOS. На Lightning iPhone 13 потребуется совместимый USB Camera Adapter с достаточным питанием; рекомендуемый первый тест — Wi-Fi.
 3. **Wi-Fi Direct:** PC Remote Cnct Method → Wi-Fi Direct; открой Wi-Fi Direct Info., подключись в настройках iPhone к указанной сети камеры. В FramePilot введи её локальный IPv4 (проверь адрес роутера в свойствах Wi-Fi). Разреши доступ к локальной сети. Wi-Fi Access Point требует настоящего сопряжения с камерой.

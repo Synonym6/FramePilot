@@ -23,6 +23,10 @@ struct FramePilotView: View {
     @AppStorage("monitor.desqueeze") private var desqueeze = 1.0
 
     @State private var showConnection = false
+    @State private var showCameraQR = false
+    @State private var discoveringCamera = false
+    @State private var discoveredCameraHint: String?
+    @State private var discoveryTask: Task<Void, Never>?
     @State private var activeTool: MonitorTool?
     @State private var locked = false
     @State private var showDiagnostics = false
@@ -238,6 +242,7 @@ struct FramePilotView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(connected ? fpAccent : .white)
                 .accessibilityLabel("Подключение камеры")
+                .accessibilityIdentifier("fp.connect.open")
             }
             Button {
                 locked.toggle()
@@ -1186,16 +1191,55 @@ struct FramePilotView: View {
                                 .background(fpAccent, in: RoundedRectangle(cornerRadius: 11))
                         }
                         .buttonStyle(.plain)
-                        .disabled(connected || connecting)
+                        .accessibilityIdentifier("fp.connect.usb")
+                        .disabled(connected || connecting || discoveringCamera)
                         .opacity(connected || connecting ? 0.4 : 1)
                     }
                     .padding(14)
                     .background(fpPanel, in: RoundedRectangle(cornerRadius: 14))
 
                     VStack(alignment: .leading, spacing: 12) {
-                        Label("Wi-Fi", systemImage: "wifi")
+                        Label("Wi-Fi · смартфон", systemImage: "qrcode.viewfinder")
                             .font(.headline)
-                        Text("Включите сетевое управление на камере, подключите iPhone к той же локальной сети или Wi-Fi Direct камеры. Укажите адрес камеры.")
+                        Text("Включите управление со смартфона и откройте QR-код подключения на Sony.")
+                            .foregroundStyle(fpMuted)
+                            .font(.subheadline)
+                        Button { showCameraQR = true } label: {
+                            Label("Сканировать QR-код камеры", systemImage: "qrcode.viewfinder")
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .foregroundStyle(.black)
+                                .background(fpAccent, in: RoundedRectangle(cornerRadius: 11))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("fp.connect.qr")
+                        .disabled(connected || connecting || discoveringCamera)
+                        Button { connectSmartphoneFromNetwork() } label: {
+                            Label("Я уже подключён к Wi-Fi камеры", systemImage: "wifi")
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .foregroundStyle(fpAccent)
+                                .background(fpAccent.opacity(0.11), in: RoundedRectangle(cornerRadius: 11))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("fp.connect.smartphone")
+                        .disabled(connected || connecting || discoveringCamera)
+                        if discoveringCamera {
+                            ProgressView("Проверяем сеть камеры…")
+                                .font(.subheadline)
+                        }
+                        if let discoveredCameraHint {
+                            Label(discoveredCameraHint, systemImage: "info.circle")
+                                .font(.footnote).foregroundStyle(.orange)
+                        }
+                    }
+                    .padding(14)
+                    .background(fpPanel, in: RoundedRectangle(cornerRadius: 14))
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        Label("Wi-Fi · PC Remote", systemImage: "wifi")
+                            .font(.headline)
+                        Text("Дополнительно: подключите iPhone к той же локальной сети или Wi-Fi Direct камеры в режиме PC Remote. Укажите адрес камеры.")
                             .font(.subheadline).foregroundStyle(fpMuted)
                         TextField("IP-адрес камеры", text: $host)
                             .keyboardType(.numbersAndPunctuation)
@@ -1205,8 +1249,9 @@ struct FramePilotView: View {
                             .padding(12)
                             .frame(minHeight: 44)
                             .background(fpBackground, in: RoundedRectangle(cornerRadius: 10))
-                            .disabled(connected || connecting)
+                            .disabled(connected || connecting || discoveringCamera)
                             .accessibilityLabel("IP-адрес камеры")
+                            .accessibilityIdentifier("fp.connect.manualip")
                         Button {
                             let address = host.trimmingCharacters(in: .whitespacesAndNewlines)
                             if !address.isEmpty { camera.connectWiFi(host: address) }
@@ -1218,7 +1263,7 @@ struct FramePilotView: View {
                                 .background(fpAccent.opacity(0.11), in: RoundedRectangle(cornerRadius: 11))
                         }
                         .buttonStyle(.plain)
-                        .disabled(connected || connecting || host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(connected || connecting || discoveringCamera || host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .opacity(connected || connecting || host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.4 : 1)
                     }
                     .padding(14)
@@ -1257,6 +1302,43 @@ struct FramePilotView: View {
             .tint(fpAccent)
         }
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $showCameraQR) {
+            CameraQRConnectView { joinedBySystem in
+                connectSmartphoneFromNetwork(joinedBySystem: joinedBySystem)
+            }
+        }
+        .onDisappear {
+            // The QR sheet does not dismiss the parent. Cancelling the parent
+            // prevents delayed network attempts after the user leaves.
+            if !showCameraQR {
+                discoveryTask?.cancel()
+                discoveryTask = nil
+                discoveringCamera = false
+            }
+        }
+    }
+
+    private func connectSmartphoneFromNetwork(joinedBySystem: Bool = false) {
+        guard !connected, !connecting, !discoveringCamera else { return }
+        discoveredCameraHint = nil
+        discoveringCamera = true
+        discoveryTask?.cancel()
+        discoveryTask = Task { @MainActor in
+            defer { discoveringCamera = false; discoveryTask = nil }
+            // Hotspot API acceptance precedes DHCP. A short wait lets iOS
+            // switch Wi-Fi; no scanning or network request happens meanwhile.
+            if joinedBySystem { try? await Task.sleep(nanoseconds: 2_500_000_000) }
+            for _ in 0..<12 {
+                guard !Task.isCancelled, showConnection else { return }
+                if let address = CameraWiFiAddress.candidate() {
+                    // Only the confirmed Sony direct subnet is accepted.
+                    camera.connectSmartphone(host: address)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            discoveredCameraHint = "Сеть Sony не обнаружена. Подключитесь к DIRECT-… в Настройки → Wi-Fi и попробуйте снова; для другой сети используйте режим PC Remote с IP-адресом."
+        }
     }
 
     private var diagnosticsSheet: some View {

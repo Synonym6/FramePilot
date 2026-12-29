@@ -2,6 +2,7 @@
 
 ## Local tests
 - Portable Swift MonitorMathTests: identity/LUT parser, finite-domain validation, 65-point LUT resampling, input range/BOM, chroma key, Rec.709 luma, histogram conservation, zebra, peaking, 180 deterministic random frames, four scopes.
+- CameraQRTests: synthetic Sony W01 short/full SSID, standard Wi-Fi QR, malformed/oversize input. No real camera Wi-Fi secrets in fixtures.
 - CameraWireTests: typed PTP commands, exact-model gating, original real ZV-E10 firmware 2.00 public capture replay, v200/300 property decoder, JPEG slicing, multi-packet transaction, wrong IDs, truncated/error data, 5000 deterministic malformed inputs.
 - MonitorGeometryTests: aspect fit, crop, desqueeze, inverse tap math, iPhone 13/15 Pro logical portrait/landscape (including safe-area style sizes) and malformed dimensions.
 - Native Swift syntax parse Release and DEBUG; Xcode project and scheme structural validation.
@@ -17,6 +18,11 @@
 - iPhone 17 Pro simulator iOS 26.5: 1 expanded XCTest, 0 failures; raw run #4 application landscape screenshot had an orientation/crop artifact despite geometry checks passing. A focused full-screen capture and geometry evidence distinguish the two paths. The optional FRAMEPILOT_LANDSCAPE_ONLY=1 selector runs only that diagnostic; default CI retains the full expanded smoke test.
 - Release IPA is an actual unsigned arm64 iPhoneOS application (minimum iOS 17), not a simulator binary. The actual iOS 27 SDK was unavailable.
 - Results and artifacts: https://github.com/Synonym6/FramePilot/actions/runs/52607660428
+
+## Smartphone Connection (0.2.0)
+- Verify QR scan and already-connected fallback on physical iPhone, with/without Hotspot Configuration entitlement; do not log or publish payload.
+- Discover direct Wi-Fi camera address, validate first-generation Sony identity, check D278 URL/framing and actual incoming JPEG size and FPS. No speculative camera controls in smartphone profile.
+- A successful QR parse and PTP connection do not establish that the camera delivered its live feed.
 
 ## Physical validation after signing on iPhone 15 Pro and iPhone 13
 1. Install the signed IPA with the existing sideload method and confirm launch. Check privacy prompts and permissions; deny them once and verify graceful handling.

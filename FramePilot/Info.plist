@@ -32,7 +32,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>FramePilot uses camera access to connect to your Sony camera over USB and receive its live view.</string>
+	<string>FramePilot scans your Sony camera’s connection QR code, or connects to your Sony camera over USB for live view.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>FramePilot connects directly to your Sony camera on your local Wi-Fi network. No internet account is needed.</string>
 	<key>NSMicrophoneUsageDescription</key>

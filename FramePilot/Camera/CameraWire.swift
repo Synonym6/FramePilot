@@ -24,6 +24,7 @@ struct CameraProperty: Identifiable, Equatable {
     let options: [UInt64]
     let writable: Bool
     let dataType: UInt16
+    var textValue: String? = nil
     var id: UInt16 { code }
     var displayValue: String { label(for: value) }
     func label(for v: UInt64) -> String {
@@ -76,11 +77,12 @@ struct CameraCursor {
         guard n >= 0, offset <= data.count, n <= data.count-offset else { throw CameraWireError.malformed }
         offset += n
     }
-    mutating func ptpString()throws->String{
+    mutating func ptpString(terminated:Bool=true)throws->String{
         let n=Int(try u(1));if n==0{return ""}
         var units=[UInt16]();for _ in 0..<n{units.append(UInt16(try u(2)))}
-        guard units.last==0 else{throw CameraWireError.malformed}
-        return String(decoding:units.dropLast(),as:UTF16.self)
+        if units.last==0{units.removeLast()}
+        else if terminated{throw CameraWireError.malformed}
+        return String(decoding:units,as:UTF16.self)
     }
     mutating func ptpArray16()throws->[UInt16]{
         let n=Int(try u(4));guard n<=65536,n*2<=data.count-offset else{throw CameraWireError.malformed}
@@ -103,7 +105,7 @@ struct CameraCursor {
 }
 
 enum CameraWire {
-    static let names: [UInt16:String] = [0x5005:"Баланс белого",0x5007:"Диафрагма",0x500A:"Фокус",0x5010:"Экспокоррекция",0xD20D:"Выдержка",0xD21E:"ISO",0xD218:"Батарея",0xD204:"Батарея",0xD20F:"Температура WB",0xD21D:"Запись",0xD221:"Live View",0xD215:"Файл",0xD213:"Индикация фокуса",0xD25A:"Управление",0xD222:"Сохранение фото",0xD284:"Touch AF"]
+    static let names: [UInt16:String] = [0x5005:"Баланс белого",0x5007:"Диафрагма",0x500A:"Фокус",0x5010:"Экспокоррекция",0xD20D:"Выдержка",0xD21E:"ISO",0xD218:"Батарея",0xD204:"Батарея",0xD20F:"Температура WB",0xD21D:"Запись",0xD221:"Live View",0xD215:"Файл",0xD213:"Индикация фокуса",0xD25A:"Управление",0xD222:"Сохранение фото",0xD284:"Touch AF",0xD278:"HTTP Live View"]
     static let userCodes: Set<UInt16> = [0x5005,0x5007,0x500A,0x5010,0xD20D,0xD21E,0xD20F]
     static func width(_ t: UInt16) -> Int? {
         switch t { case 1,2:return 1;case 3,4:return 2;case 5,6:return 4;case 7,8:return 8;default:return nil }
@@ -141,7 +143,13 @@ enum CameraWire {
         for _ in 0..<count {
             let code=UInt16(try r.u(2)),type=UInt16(try r.u(2))
             let getset=try r.u(1),enabled=try r.u(1)
-            _ = try r.typed(type);let value=try r.typed(type)
+            let textValue:String?
+            let value:UInt64?
+            if type==0xFFFF {
+                _ = try r.ptpString(terminated:false);textValue=try r.ptpString(terminated:false);value=nil
+            } else {
+                _ = try r.typed(type);value=try r.typed(type);textValue=nil
+            }
             let form=try r.u(1);var opts=[UInt64]()
             if form==1 {
                 let mn=try r.typed(type),mx=try r.typed(type),step=try r.typed(type)
@@ -156,7 +164,9 @@ enum CameraWire {
                 let current=Int(try r.u(2));guard current<=4096 else{throw CameraWireError.malformed}
                 for _ in 0..<current {if let v=try r.typed(type){opts.append(v)}}
             } else if form != 0 {throw CameraWireError.malformed}
-            if let value,let name=names[code] {
+            if code==0xD278,let textValue {
+                result.append(.init(code:code,name:"HTTP Live View",value:0,options:[],writable:false,dataType:type,textValue:textValue))
+            } else if let value,let name=names[code] {
                 result.append(.init(code:code,name:name,value:value,options:opts,writable:version>=300 && getset==1 && enabled==1 && !opts.isEmpty,dataType:type))
             }
         }
@@ -242,6 +252,47 @@ enum CameraIPWire {
             default:throw CameraWireError.malformed
             }
             return nil
+        }
+    }
+}
+
+// Independent implementation of the Sony Smartphone Connection D278 frame envelope.
+// Protocol observations: https://github.com/dancancer/RawLab/blob/development/docs/design/camera-transfer/wireless-tethering.md
+enum CameraSmartphoneWire {
+    static let maxFrame=8*1024*1024
+    static func url(_ raw:String,cameraHost:String)throws->URL{
+        // Never allow a camera-supplied URL to leave the known local camera endpoint.
+        guard raw.count<=2048,var parts=URLComponents(string:raw),
+              parts.scheme=="http",parts.host=="localhost" || parts.host==cameraHost,
+              parts.user==nil,parts.password==nil,parts.fragment==nil,
+              parts.percentEncodedPath=="/liveviewstream",
+              let port=parts.port,(1...65535).contains(port) else{throw CameraWireError.malformed}
+        parts.host=cameraHost
+        guard let url=parts.url else{throw CameraWireError.malformed}
+        return url
+    }
+    struct Decoder {
+        private var pending=Data()
+        // Consume network chunks, retaining no more than one bounded incomplete frame.
+        // Return only the newest complete JPEG when the chunk holds multiple frames.
+        mutating func append(_ bytes:Data)throws->Data?{
+            guard bytes.count<=maxFrame,pending.count<=maxFrame else{throw CameraWireError.malformed}
+            pending.append(bytes)
+            var newest:Data?
+            while pending.count>=16{
+                guard let image=pending.fpUInt(0,bytes:4),let length=pending.fpUInt(4,bytes:4),
+                      let meta=pending.fpUInt(8,bytes:4),let metaLength=pending.fpUInt(12,bytes:4),
+                      image>=16,length>=4 else{throw CameraWireError.malformed}
+                let imageEnd=image+length,metaEnd=meta+metaLength
+                let total=max(imageEnd,metaLength==0 ? 16:metaEnd)
+                guard total<=UInt64(maxFrame),metaLength==0 || (meta>=16 && !(image<metaEnd && meta<imageEnd)) else{throw CameraWireError.malformed}
+                if pending.count<Int(total){break}
+                guard pending.fpUInt(Int(image),bytes:2)==0xD8FF,pending.fpUInt(Int(imageEnd)-2,bytes:2)==0xD9FF else{throw CameraWireError.malformed}
+                newest=Data(pending[(pending.startIndex+Int(image))..<(pending.startIndex+Int(imageEnd))])
+                pending=Data(pending.dropFirst(Int(total)))
+            }
+            guard pending.count<=maxFrame else{throw CameraWireError.malformed}
+            return newest
         }
     }
 }

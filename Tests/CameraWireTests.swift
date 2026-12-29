@@ -40,6 +40,27 @@ import Foundation
         func ptpString(_ s:String)->Data{
             var d=Data([UInt8(s.utf16.count+1)]);s.utf16.forEach{d.fpAppendLE($0)};d.fpAppendLE(UInt16(0));return d
         }
+        // Original ZV-E10 smartphone D278 HTTP stream envelope.
+        let cameraURL=try CameraSmartphoneWire.url("http://localhost:60152/liveviewstream?token=abc",cameraHost:"192.168.122.1")
+        equal(cameraURL.absoluteString,"http://192.168.122.1:60152/liveviewstream?token=abc","D278 localhost rebinding")
+        equal(try CameraSmartphoneWire.url("http://192.168.122.1:60152/liveviewstream",cameraHost:"192.168.122.1").host,"192.168.122.1","D278 exact camera address")
+        for raw in ["https://localhost:60152/liveviewstream","http://example.com:60152/liveviewstream","http://localhost/liveviewstream","http://user@localhost:60152/liveviewstream","http://localhost:60152/other","http://localhost:60152/liveviewstream#x"] {
+            fails("D278 rejects mismatched endpoint"){_ = try CameraSmartphoneWire.url(raw,cameraHost:"192.168.122.1")}
+        }
+        var packet=Data();[UInt32(16),UInt32(jpeg.count),UInt32(16+jpeg.count),UInt32(4)].forEach{packet.fpAppendLE($0)}
+        packet.append(jpeg);packet.append(contentsOf:[1,2,3,4])
+        var decoder=CameraSmartphoneWire.Decoder()
+        equal(try decoder.append(packet.prefix(11)),nil,"D278 partial header")
+        equal(try decoder.append(packet.dropFirst(11).prefix(9)),nil,"D278 partial payload")
+        equal(try decoder.append(packet.dropFirst(20)),jpeg,"D278 complete image and trailing metadata")
+        equal(try decoder.append(packet+packet),jpeg,"D278 keeps latest frame")
+        var overlap=Data();[UInt32(16),UInt32(jpeg.count),UInt32(17),UInt32(4)].forEach{overlap.fpAppendLE($0)}
+        fails("D278 overlapping metadata"){var d=CameraSmartphoneWire.Decoder();_ = try d.append(overlap)}
+        var huge=Data();[UInt32(16),UInt32.max,0,0].forEach{huge.fpAppendLE($0)}
+        fails("D278 oversized announced frame"){var d=CameraSmartphoneWire.Decoder();_ = try d.append(huge)}
+        var d278=Data();d278.fpAppendLE(UInt32(1));d278.fpAppendLE(UInt32(0));d278.fpAppendLE(UInt16(0xD278));d278.fpAppendLE(UInt16(0xFFFF))
+        d278.append(contentsOf:[0,1]);d278.append(ptpString(""));d278.append(ptpString("http://localhost:60152/liveviewstream"));d278.append(0)
+        equal(try CameraWire.properties(d278,version:200).first?.textValue,"http://localhost:60152/liveviewstream","D278 string descriptor")
         var device=Data();device.fpAppendLE(UInt16(100));device.fpAppendLE(UInt32(0x11));device.fpAppendLE(UInt16(100));device.append(ptpString("Sony PTP Extensions"));device.fpAppendLE(UInt16(0))
         device.fpAppendLE(UInt32(1));device.fpAppendLE(UInt16(0x1001))
         for _ in 0..<4{device.fpAppendLE(UInt32(0))}

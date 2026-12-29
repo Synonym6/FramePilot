@@ -161,6 +161,7 @@ final class USBPTPBrowser:NSObject,ICDeviceBrowserDelegate {
 final class WiFiPTPLink:CameraLink {
     let name:String
     private let host:String
+    private let wifiOnly:Bool
     private let queue=DispatchQueue(label:"framepilot.ptpip")
     // Network callbacks and CameraSession's cancellation can arrive on different executors.
     // Keep all lifecycle fields behind one synchronous lock. A closed link cannot reopen.
@@ -209,9 +210,11 @@ final class WiFiPTPLink:CameraLink {
         }
     }
     private func endOperation(){locked{inFlight=false}}
-    init(host:String){self.host=host;self.name="Sony (\(host))"}
+    init(host:String,wifiOnly:Bool=false){self.host=host;self.wifiOnly=wifiOnly;self.name="Sony (\(host))"}
     private func channel() -> NWConnection {
-        let c=NWConnection(host:NWEndpoint.Host(host),port:NWEndpoint.Port(rawValue:15740)!,using:.tcp)
+        let params=NWParameters.tcp
+        if wifiOnly{params.requiredInterfaceType = .wifi}
+        let c=NWConnection(host:NWEndpoint.Host(host),port:NWEndpoint.Port(rawValue:15740)!,using:params)
         return c
     }
     private func ready(_ c:NWConnection) async throws {
@@ -357,5 +360,59 @@ final class WiFiPTPLink:CameraLink {
         }
         // Cancel outside the lock: cancellation may trigger completion callbacks.
         sockets.0?.cancel();sockets.1?.cancel()
+    }
+}
+
+// D278 HTTP source: serial parser queue and a one-frame mailbox, no unbounded frame queue.
+// The errors deliberately omit the URL (which may contain camera-session credentials).
+final class SonySmartphoneStream:NSObject,URLSessionDataDelegate,@unchecked Sendable{
+    private let lock=NSLock()
+    private var latest:Data?
+    private var failure:CameraWireError?
+    private var stopped=false
+    private var session:URLSession?
+    private var decoder=CameraSmartphoneWire.Decoder()
+    func start(url:URL){
+        let config=URLSessionConfiguration.ephemeral
+        config.allowsCellularAccess=false
+        config.timeoutIntervalForRequest=8
+        config.timeoutIntervalForResource=24*60*60
+        config.urlCache=nil;config.httpCookieStorage=nil;config.urlCredentialStorage=nil
+        config.connectionProxyDictionary=[:]
+        let queue=OperationQueue();queue.maxConcurrentOperationCount=1
+        let made=URLSession(configuration:config,delegate:self,delegateQueue:queue)
+        lock.lock()
+        if stopped || session != nil{lock.unlock();made.invalidateAndCancel();return}
+        session=made
+        let task=made.dataTask(with:url)
+        task.resume();lock.unlock()
+    }
+    func stop(){
+        lock.lock();stopped=true;latest=nil;let old=session;session=nil;lock.unlock()
+        old?.invalidateAndCancel()
+    }
+    func poll()throws->Data?{
+        lock.lock();defer{lock.unlock()}
+        if let failure{throw failure}
+        guard !stopped else{throw CameraWireError.disconnected}
+        let result=latest;latest=nil;return result
+    }
+    private func fail(_ error:CameraWireError){
+        lock.lock();if !stopped{failure=error;latest=nil};lock.unlock()
+    }
+    func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive response:URLResponse,completionHandler:@escaping(URLSession.ResponseDisposition)->Void){
+        guard let http=response as? HTTPURLResponse,http.statusCode==200 else{fail(.malformed);completionHandler(.cancel);return}
+        completionHandler(.allow)
+    }
+    func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive data:Data){
+        do{
+            if let jpeg=try decoder.append(data){lock.lock();if !stopped{latest=jpeg};lock.unlock()}
+        }catch{fail(.malformed);dataTask.cancel()}
+    }
+    func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping(URLRequest?)->Void){
+        fail(.malformed);completionHandler(nil)
+    }
+    func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?){
+        fail(.disconnected)
     }
 }

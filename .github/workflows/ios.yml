@@ -25,6 +25,8 @@ jobs:
           .build/test/wire
           swiftc -O FramePilot/UI/MonitorGeometry.swift Tests/MonitorGeometryTests.swift -o .build/test/geometry
           .build/test/geometry
+          swiftc -O FramePilot/UI/CameraQR.swift Tests/CameraQRTests.swift -o .build/test/qr
+          .build/test/qr
       - name: Build unsigned device IPA
         run: bash Scripts/build-unsigned.sh
       - name: Build and test simulator
