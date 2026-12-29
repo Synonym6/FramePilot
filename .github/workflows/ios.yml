@@ -22,7 +22,7 @@ jobs:
   ios:
     # ARM64 hosted runners recently failed to acquire capacity; Intel
     # still cross-compiles a native ARM64 iPhoneOS application.
-    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    runs-on: ${{ inputs.runner || (contains(github.event.head_commit.message, '[xcode27-check]') && 'xcode-27' || 'macos-26-intel') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
