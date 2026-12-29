@@ -110,14 +110,14 @@ enum CameraStatus: Equatable {
     func connectSmartphone(host:String){
         guard !isBusy else{return}
         guard let cleaned=localHost(host) else{
-            diagnostic="Укажи IPv4 камеры из поля «Маршрутизатор» сети DIRECT в настройках Wi-Fi."
-            status = .error("Не найдена сеть камеры")
+            diagnostic="[W00] Укажи IPv4 камеры из поля «Маршрутизатор» сети DIRECT в настройках Wi-Fi."
+            status = .error("[W00] Не найдена сеть камеры")
             return
         }
         disconnect()
         smartphoneHost=cleaned
         sourceDescription="Wi-Fi / Smartphone Connection"
-        diagnostic="Подключаемся к камере в режиме Smartphone Connection."
+        diagnostic=CameraMobileDiagnostic.Stage.commandTCP.progress
         begin(WiFiPTPLink(host:cleaned,wifiOnly:true))
     }
     func disconnect(){
@@ -141,7 +141,7 @@ enum CameraStatus: Equatable {
     private func begin(_ transport:CameraLink){
         loop?.cancel()
         let id=UUID();epoch=id;link=transport
-        model=transport.name
+        model=smartphoneHost == nil ? transport.name:"Sony"
         status = .connecting
         loop=Task{[weak self] in
             guard let self else{return}
@@ -163,10 +163,17 @@ enum CameraStatus: Equatable {
                 transport.close()
                 guard self.epoch==id,!Task.isCancelled else{return}
                 let mobile=self.smartphoneHost != nil
+                let stage=(transport as? WiFiPTPLink)?.mobileStage ?? .commandTCP
                 self.link=nil
                 self.resetDevice()
-                self.status = .error(error.localizedDescription)
-                self.diagnostic=(mobile ? "Камера не ответила в режиме подключения смартфона. На Sony открой «Подкл. смартфона → Соединение», выключи PC Remote, на iPhone разреши FramePilot доступ к локальной сети. Для DIRECT отсутствие интернета нормально; можно указать IP из поля «Маршрутизатор» вручную. ":"Проверь PC Remote, способ соединения и доступ к локальной сети. ")+error.localizedDescription
+                if mobile{
+                    let report=CameraMobileDiagnostic.report(stage:stage,error:error)
+                    self.status = .error(report)
+                    self.diagnostic=report+"\nНа Sony открой «Подкл. смартфона → Соединение», выключи PC Remote. На iPhone разреши FramePilot доступ к локальной сети. Для DIRECT отсутствие интернета нормально; при необходимости укажи IP из поля «Маршрутизатор» вручную. Пришли код W… из этой строки для диагностики."
+                }else{
+                    self.status = .error(error.localizedDescription)
+                    self.diagnostic="Проверь PC Remote, способ соединения и доступ к локальной сети. "+error.localizedDescription
+                }
             }
         }
     }
@@ -179,18 +186,28 @@ enum CameraStatus: Equatable {
         try ensureActive(id)
         return try response.checked()
     }
+    private func mobileStep(_ link:CameraLink,_ stage:CameraMobileDiagnostic.Stage,show:Bool=true){
+        guard smartphoneHost != nil,let wifi=link as? WiFiPTPLink else{return}
+        wifi.noteMobileStage(stage)
+        if show{diagnostic=stage.progress}
+    }
     private func handshake(_ l:CameraLink,_ id:UUID)async throws {
         // Sony mode v3, observed on original ZV-E10: 1 -> 2 -> ExtInfo(300,1) -> 3.
         // No guessed reset, firmware, authentication bypass, or other mutations.
+        mobileStep(l,.identity)
         let identity=try CameraWire.deviceInfo(try await send(l,id,0x1001));model=identity.model
         if smartphoneHost != nil {
             guard Set<UInt16>([0x1002,0x9201,0x9202,0x9209]).isSubset(of:identity.operations) else{throw CameraWireError.unsupported}
             // Hardware-verified ZV-E10 2.02 Smartphone Connection sequence:
             // standard identity read -> OpenSession tx 0 -> SDIO remote handshake.
+            mobileStep(l,.openSession)
             _ = try await send(l,id,0x1002,[1])
         }
+        mobileStep(l,.phase1)
         _ = try await send(l,id,0x9201,[1,0,0])
+        mobileStep(l,.phase2)
         _ = try await send(l,id,0x9201,[2,0,0])
+        mobileStep(l,.capabilities)
         let info:Data
         if smartphoneHost != nil {
             var received=Data()
@@ -214,6 +231,7 @@ enum CameraStatus: Equatable {
         guard let version=info.fpUInt(0,bytes:2),version==200 || version==300 else{throw CameraWireError.unsupported}
         protocolVersion=UInt16(version)
         controls=try CameraWire.controlCodes(info)
+        mobileStep(l,.phase3)
         _ = try await send(l,id,0x9201,[3,0,0])
         if smartphoneHost != nil {
             // The independently tested legacy Smartphone Connection profile
@@ -222,6 +240,7 @@ enum CameraStatus: Equatable {
             try await Task.sleep(nanoseconds:3_500_000_000)
             try ensureActive(id)
         }
+        mobileStep(l,.properties)
         try await refresh(l,id)
         // Set only the camera's advertised PC-remote control priority when offered.
         if smartphoneHost == nil,let p=allProperties[0xD25A],p.writable,p.options.contains(1),p.value != 1{
@@ -259,6 +278,7 @@ enum CameraStatus: Equatable {
     }
     private func runSmartphone(_ l:CameraLink,_ id:UUID,host:String)async throws{
         // D278 may become populated briefly after the final Sony handshake.
+        mobileStep(l,.liveAddress)
         var raw=allProperties[0xD278]?.textValue
         for _ in 0..<20 {
             if let raw,!raw.isEmpty{break}
@@ -267,11 +287,13 @@ enum CameraStatus: Equatable {
         }
         guard let raw,!raw.isEmpty else{throw CameraWireError.unsupported}
         let url=try CameraSmartphoneWire.url(raw,cameraHost:host)
+        mobileStep(l,.http)
         let stream=SonySmartphoneStream();smartphoneStream=stream;stream.start(url:url)
         defer{stream.stop()}
         var lastFrame=Date(),lastUpdate=Date(),fpsStart=Date(),count=0
         while epoch==id,!Task.isCancelled{
             if let jpg=try stream.poll(){
+                mobileStep(l,.jpeg,show:false)
                 guard let imageSource=CGImageSourceCreateWithData(jpg as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
                       let props=CGImageSourceCopyPropertiesAtIndex(imageSource,0,nil) as? [CFString:Any],
                       let w=props[kCGImagePropertyPixelWidth] as? Int,let h=props[kCGImagePropertyPixelHeight] as? Int,
@@ -280,6 +302,7 @@ enum CameraStatus: Equatable {
                     // Switch once the first validated image is available, not on handshake alone.
                     status = .connected
                 }
+                mobileStep(l,.stream,show:false)
                 frame=image;let dimensions="\(w) × \(h)"
                 if dimensions != frameDimensions {frameDimensions=dimensions}
                 count+=1;lastFrame=Date();diagnostic="Live View · исходный поток Smartphone Connection"
@@ -288,7 +311,9 @@ enum CameraStatus: Equatable {
             if elapsed>=1{fps=Double(count)/elapsed;count=0;fpsStart=now}
             if now.timeIntervalSince(lastFrame)>8 {throw CameraWireError.timeout}
             if now.timeIntervalSince(lastUpdate)>1 {
+                mobileStep(l,.propertyPolling,show:false)
                 try await refresh(l,id);lastUpdate=Date()
+                mobileStep(l,status == .connected ? .stream:.http,show:false)
             }
             try await Task.sleep(nanoseconds:30_000_000)
         }

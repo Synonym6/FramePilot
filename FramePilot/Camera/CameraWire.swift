@@ -316,3 +316,68 @@ enum CameraSmartphoneWire {
         }
     }
 }
+
+// A safe, stage-specific report. Never include a raw URL, network name,
+// QR payload, error domain or NSError userInfo/localizedDescription.
+enum CameraMobileDiagnostic {
+    enum Stage: String {
+        case route="W00",commandTCP="W01",commandInit="W02",eventTCP="W03",eventInit="W04"
+        case identity="W05",openSession="W06",phase1="W07",phase2="W08",capabilities="W09"
+        case phase3="W10",properties="W11",liveAddress="W12",http="W13",jpeg="W14",stream="W15",propertyPolling="W16"
+        var title:String {
+            switch self{
+            case .route:return "Адрес Wi-Fi камеры"
+            case .commandTCP:return "TCP-соединение с камерой"
+            case .commandInit:return "Инициализация канала команд"
+            case .eventTCP:return "TCP-канал событий камеры"
+            case .eventInit:return "Инициализация канала событий"
+            case .identity:return "Проверка модели камеры"
+            case .openSession:return "Открытие PTP-сеанса"
+            case .phase1:return "Sony SDIO: фаза 1"
+            case .phase2:return "Sony SDIO: фаза 2"
+            case .capabilities:return "Чтение возможностей камеры"
+            case .phase3:return "Sony SDIO: фаза 3"
+            case .properties:return "Чтение настроек камеры"
+            case .liveAddress:return "Адрес видеопотока D278"
+            case .http:return "HTTP-видеопоток / первый кадр"
+            case .jpeg:return "Декодирование JPEG"
+            case .stream:return "Получение кадров"
+            case .propertyPolling:return "Обновление настроек камеры"
+            }
+        }
+        var progress:String{"[\(rawValue)] \(title)…"}
+    }
+    enum Failure:Error{
+        case localNetworkDenied,httpStatus(Int),httpNetwork(Int),invalidHTTP,redirect,frameEnvelope,streamEnded
+    }
+    static func report(stage:Stage,error:Error)->String{
+        var finalStage=stage
+        let cause:String
+        if let failure=error as? Failure {
+            switch failure{
+            case .localNetworkDenied:cause="LOCAL-DENIED · разрешите «Локальная сеть» в iOS"
+            case .httpStatus(let code):finalStage = .http;cause="HTTP-\(code)"
+            case .httpNetwork(let code):finalStage = .http;cause="NET-\(code)"
+            case .invalidHTTP:finalStage = .http;cause="HTTP-FORMAT"
+            case .redirect:finalStage = .http;cause="HTTP-REDIRECT"
+            case .frameEnvelope:finalStage = .stream;cause="FRAME-FORMAT"
+            case .streamEnded:cause="STREAM-END"
+            }
+        }else if let wire=error as? CameraWireError{
+            switch wire{
+            case .malformed:cause="FORMAT · неверный ответ"
+            case .disconnected:cause="CLOSED · соединение закрыто"
+            case .timeout:cause="TIMEOUT · нет ответа"
+            case .unsupported:cause="UNSUPPORTED · режим или функция недоступны"
+            case .rejected(let code):cause=String(format:"PTP-0x%04X",code)
+            case .busy:cause="BUSY · камера занята"
+            }
+        }else{
+            let e=error as NSError
+            if e.domain==NSURLErrorDomain{cause="NET-\(e.code)"}
+            else if e.domain==NSPOSIXErrorDomain{cause="SOCKET-\(e.code)"}
+            else{cause="ERROR · сбой соединения"}
+        }
+        return "[\(finalStage.rawValue)] \(finalStage.title): \(cause)"
+    }
+}

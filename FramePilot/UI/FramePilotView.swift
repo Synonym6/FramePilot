@@ -39,6 +39,7 @@ struct FramePilotView: View {
     #endif
     @State private var locked = false
     @State private var showDiagnostics = false
+    @State private var diagnosticCopied = false
     @State private var zoom: CGFloat = 1
     @GestureState private var pinch: CGFloat = 1
     @State private var lastFrameAt: Date?
@@ -1616,8 +1617,8 @@ struct FramePilotView: View {
             guard !Task.isCancelled,showConnection,discoveryID==attempt else{return}
             showSmartphoneAddress=true
             discoveredCameraHint=hasAddress
-                ? "Wi-Fi есть, но IP камеры не определился. В Настройки → Wi-Fi → ⓘ у сети DIRECT-… найдите «Маршрутизатор» и введите его ниже. Разрешите «Локальная сеть» для FramePilot."
-                : "iPhone ещё не получил локальный IPv4 от камеры. Проверьте подключение к DIRECT-… и подождите получения IP; если интернет недоступен, это нормально. Разрешите «Локальная сеть» для FramePilot."
+                ? "[W00] Wi-Fi есть, но IP камеры не определился. В Настройки → Wi-Fi → ⓘ у сети DIRECT-… найдите «Маршрутизатор» и введите его ниже. Разрешите «Локальная сеть» для FramePilot."
+                : "[W00] iPhone ещё не получил локальный IPv4 от камеры. Проверьте подключение к DIRECT-… и подождите получения IP; если интернет недоступен, это нормально. Разрешите «Локальная сеть» для FramePilot."
 
         }
     }
@@ -1637,6 +1638,27 @@ struct FramePilotView: View {
                         .font(.system(.footnote, design: .monospaced))
                         .foregroundStyle(fpMuted)
                         .textSelection(.enabled)
+                    if camera.sourceDescription == "Wi-Fi / Smartphone Connection",
+                       camera.diagnostic.hasPrefix("[W") {
+                        Button {
+                            // Smartphone reports contain only a stage and sanitized
+                            // codes, never the QR payload or private stream URL.
+                            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+                            UIPasteboard.general.setItems(
+                                [[UTType.plainText.identifier: "FramePilot " + version + "\n" + camera.diagnostic]],
+                                options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)]
+                            )
+                            diagnosticCopied = true
+                        } label: {
+                            Label(diagnosticCopied ? "Скопировано" : "Скопировать диагностику Wi-Fi",
+                                  systemImage: diagnosticCopied ? "checkmark" : "doc.on.doc")
+                                .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("fp.diagnostics.copywifi")
+                        .onChange(of: camera.diagnostic) { _, _ in diagnosticCopied = false }
+                        .onDisappear { diagnosticCopied = false }
+                    }
                     if camera.demoMode {
                         Text("DEBUG: синтетическая тестовая шкала. Камера не подключена, удалённые команды и запись недоступны.")
                             .foregroundStyle(.orange).font(.caption)

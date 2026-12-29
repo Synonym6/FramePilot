@@ -169,6 +169,11 @@ final class WiFiPTPLink:CameraLink {
     private var cmd:NWConnection?
     private var events:NWConnection?
     private var transaction=CameraIPWire.TransactionClock()
+    private var mobileStep:CameraMobileDiagnostic.Stage = .commandTCP
+    var mobileStage:CameraMobileDiagnostic.Stage{locked{mobileStep}}
+    func noteMobileStage(_ stage:CameraMobileDiagnostic.Stage){
+        if wifiOnly{locked{mobileStep=stage}}
+    }
     private var opened=false
     private var closed=false
     private var inFlight=false
@@ -220,6 +225,7 @@ final class WiFiPTPLink:CameraLink {
     private func ready(_ c:NWConnection) async throws {
         try Task.checkCancellation()
         // The first local-network permission sheet may take longer than a TCP timeout.
+        do{
         let _:Bool=try await cameraAwait(timeout:wifiOnly ? 20 : 8){gate in
             let started=self.locked{()->Bool in
                 guard !self.closed,self.cmd===c || self.events===c else{return false}
@@ -229,6 +235,12 @@ final class WiFiPTPLink:CameraLink {
                 c.start(queue:self.queue);return true
             }
             if !started{gate.finish(.failure(CameraWireError.disconnected))}
+        }
+        }catch{
+            if wifiOnly,let path=c.currentPath,path.status == .unsatisfied,path.unsatisfiedReason == .localNetworkDenied{
+                throw CameraMobileDiagnostic.Failure.localNetworkDenied
+            }
+            throw error
         }
         try Task.checkCancellation()
     }
@@ -303,8 +315,10 @@ final class WiFiPTPLink:CameraLink {
     func open() async throws {
         do{
             try Task.checkCancellation()
+            noteMobileStage(.commandTCP)
             let c=channel();try attachCommand(c);try await ready(c)
             guard current(c) else{throw CameraWireError.disconnected}
+            noteMobileStage(.commandInit)
             var initBody=Data()
             // Stable per-install ID allows legitimate camera pairing across reconnects.
             let key="FramePilotPTPIdentifier"
@@ -317,8 +331,10 @@ final class WiFiPTPLink:CameraLink {
             let (type,body)=try await receivePacket(c)
             guard current(c) else{throw CameraWireError.disconnected}
             guard type==2,(!wifiOnly || body.count>=24),let connection=body.fpUInt(0,bytes:4) else{throw CameraWireError.unsupported}
+            noteMobileStage(.eventTCP)
             let e=channel();try attachEvents(e,command:c);try await ready(e)
             guard current(c),currentEvents(e) else{throw CameraWireError.disconnected}
+            noteMobileStage(.eventInit)
             var eventBody=Data();eventBody.fpAppendLE(UInt32(connection))
             try await write(packet(3,eventBody),e)
             let (eventType,eventBodyReply)=try await receivePacket(e)
@@ -372,7 +388,7 @@ final class WiFiPTPLink:CameraLink {
 final class SonySmartphoneStream:NSObject,URLSessionDataDelegate,@unchecked Sendable{
     private let lock=NSLock()
     private var latest:Data?
-    private var failure:CameraWireError?
+    private var failure:CameraMobileDiagnostic.Failure?
     private var stopped=false
     private var session:URLSession?
     private var decoder=CameraSmartphoneWire.Decoder()
@@ -401,22 +417,27 @@ final class SonySmartphoneStream:NSObject,URLSessionDataDelegate,@unchecked Send
         guard !stopped else{throw CameraWireError.disconnected}
         let result=latest;latest=nil;return result
     }
-    private func fail(_ error:CameraWireError){
-        lock.lock();if !stopped{failure=error;latest=nil};lock.unlock()
+    private func fail(_ error:CameraMobileDiagnostic.Failure){
+        lock.lock();if !stopped,failure==nil{failure=error;latest=nil};lock.unlock()
     }
     func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive response:URLResponse,completionHandler:@escaping(URLSession.ResponseDisposition)->Void){
-        guard let http=response as? HTTPURLResponse,http.statusCode==200 else{fail(.malformed);completionHandler(.cancel);return}
+        guard let http=response as? HTTPURLResponse else{fail(.invalidHTTP);completionHandler(.cancel);return}
+        guard http.statusCode==200 else{fail(.httpStatus(http.statusCode));completionHandler(.cancel);return}
         completionHandler(.allow)
     }
     func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive data:Data){
         do{
             if let jpeg=try decoder.append(data){lock.lock();if !stopped{latest=jpeg};lock.unlock()}
-        }catch{fail(.malformed);dataTask.cancel()}
+        }catch{fail(.frameEnvelope);dataTask.cancel()}
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping(URLRequest?)->Void){
-        fail(.malformed);completionHandler(nil)
+        fail(.redirect);completionHandler(nil)
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?){
-        fail(.disconnected)
+        if let error {
+            let e=error as NSError
+            if e.domain==NSURLErrorDomain{fail(.httpNetwork(e.code))}
+            else{fail(.streamEnded)}
+        }else{fail(.streamEnded)}
     }
 }
