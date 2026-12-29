@@ -1,14 +1,29 @@
 name: Build and verify iOS
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Free standard macOS runner"
+        type: choice
+        options: [macos-26-intel, macos-latest, xcode-27]
+        default: macos-26-intel
   push:
     branches: [main]
 permissions:
   contents: read
 jobs:
+  portable-core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Portable Swift tests
+        run: bash Scripts/test-core.sh
   ios:
-    runs-on: macos-latest
-    timeout-minutes: 30
+    # ARM64 hosted runners recently failed to acquire capacity; Intel
+    # still cross-compiles a native ARM64 iPhoneOS application.
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
@@ -17,16 +32,7 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           xcrun simctl list devices available
       - name: Core Swift tests
-        run: |
-          mkdir -p .build/test
-          swiftc -O FramePilot/Processing/MonitorMath.swift Tests/MonitorMathTests.swift -o .build/test/math
-          .build/test/math
-          swiftc -O FramePilot/Camera/CameraWire.swift Tests/CameraWireTests.swift -o .build/test/wire
-          .build/test/wire
-          swiftc -O FramePilot/UI/MonitorGeometry.swift Tests/MonitorGeometryTests.swift -o .build/test/geometry
-          .build/test/geometry
-          swiftc -O FramePilot/UI/CameraQR.swift Tests/CameraQRTests.swift -o .build/test/qr
-          .build/test/qr
+        run: bash Scripts/test-core.sh
       - name: Build unsigned device IPA
         run: bash Scripts/build-unsigned.sh
       - uses: actions/upload-artifact@v4

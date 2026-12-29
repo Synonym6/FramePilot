@@ -29,6 +29,24 @@ struct MonitorSettings: Equatable, Codable {
     var chromaThreshold: Double = 0.20
 }
 
+// Foundation-only validation, shared with the portable clip-persistence tests.
+// Saved preference names are never interpreted as an arbitrary filesystem path.
+enum MonitorClipPersistence {
+    static func resolve(_ filename:String,in directory:URL)->URL? {
+        guard directory.isFileURL,filename.utf8.count<=128,
+              filename.hasPrefix("FramePilot-"),filename.hasSuffix(".mp4"),
+              filename==(filename as NSString).lastPathComponent,
+              !filename.contains("/"),!filename.contains("\\"),
+              !filename.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains)
+        else{return nil}
+        let url=directory.appendingPathComponent(filename,isDirectory:false)
+        guard let values=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey]),
+              values.isRegularFile==true,values.isSymbolicLink != true
+        else{return nil}
+        return url
+    }
+}
+
 enum MonitorMathError: LocalizedError {
     case malformed(String)
     var errorDescription: String? {

@@ -24,6 +24,12 @@
 - Discover direct Wi-Fi camera address, validate first-generation Sony identity, check D278 URL/framing and actual incoming JPEG size and FPS. No speculative camera controls in smartphone profile.
 - A successful QR parse and PTP connection do not establish that the camera delivered its live feed.
 
+## Physical test report: 0.2.0
+- User confirmed USB connected and started successfully on his iPhone with original ZV-E10.
+- Manual connection to the Sony DIRECT Wi-Fi network succeeded at the OS network level, but FramePilot's address discovery returned no Sony network. Correct discovery and verify actual live frames, not only Wi-Fi association.
+- Long ISO selector could not be scrolled, and a selection could require repeated taps. Reproduce in a separate DEBUG-only fixture, check full list scrolling, first-tap selection and consecutive step changes at both bounds.
+- 0.3.0 must not regress USB while resolving the two reported issues.
+
 ## Physical validation after signing on iPhone 15 Pro and iPhone 13
 1. Install the signed IPA with the existing sideload method and confirm launch. Check privacy prompts and permissions; deny them once and verify graceful handling.
 2. Camera PC Remote over USB-C (iPhone 15 Pro) or Wi-Fi. Test connection/reconnect/sleep, stale frame, permission denied, wrong endpoint, disconnect during control.

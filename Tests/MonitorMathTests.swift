@@ -21,6 +21,33 @@ import Foundation
         0 1 1
         1 1 1
         """
+        // Clip preference restoration: only existing app-created regular files
+        // inside the dedicated directory may be returned. No media decoding required.
+        let fm=FileManager.default
+        let clips=fm.temporaryDirectory.appendingPathComponent("FramePilot-persistence-tests-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:clips,withIntermediateDirectories:true)
+        defer {try? fm.removeItem(at:clips)}
+        let clipName="FramePilot-1234ABCD.mp4",audioName="FramePilot-1234ABCD.audio.mp4"
+        let clip=clips.appendingPathComponent(clipName),audio=clips.appendingPathComponent(audioName)
+        try Data([1]).write(to:clip);try Data([2]).write(to:audio)
+        check(MonitorClipPersistence.resolve(clipName,in:clips)?.standardizedFileURL==clip.standardizedFileURL,"restore silent clip filename")
+        check(MonitorClipPersistence.resolve(audioName,in:clips)?.standardizedFileURL==audio.standardizedFileURL,"restore muxed clip filename")
+        for invalid in ["", "other.mp4","FramePilot-1234ABCD.m4a","../"+clipName,
+                        "FramePilot-folder/../"+clipName,"FramePilot-parent\\\\child.mp4",
+                        "FramePilot-control\u{000A}.mp4","FramePilot-missing.mp4",
+                        "FramePilot-"+String(repeating:"A",count:129)+".mp4"] {
+            check(MonitorClipPersistence.resolve(invalid,in:clips)==nil,"reject invalid or missing clip preference")
+        }
+        let directoryName="FramePilot-folder.mp4"
+        try fm.createDirectory(at:clips.appendingPathComponent(directoryName),withIntermediateDirectories:true)
+        check(MonitorClipPersistence.resolve(directoryName,in:clips)==nil,"reject directory posing as clip")
+        let symlinkName="FramePilot-symlink.mp4"
+        try fm.createSymbolicLink(at:clips.appendingPathComponent(symlinkName),withDestinationURL:clip)
+        check(MonitorClipPersistence.resolve(symlinkName,in:clips)==nil,"reject symlink posing as clip")
+        try fm.removeItem(at:clip)
+        check(MonitorClipPersistence.resolve(clipName,in:clips)==nil,"removed clip no longer restored")
+        check(MonitorClipPersistence.resolve(audioName,in:clips) != nil,"other saved clip remains untouched")
+
         let cube=try CubeLUT.parse(base)
         check(cube.size==2 && cube.rgba.count==32,"identity size and RGBA")
         check(cube.title=="Identity" && cube.rgba[4]==1 && cube.rgba[8]==0 && cube.rgba[9]==1,"red fastest order")

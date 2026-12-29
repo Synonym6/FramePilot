@@ -4,36 +4,57 @@ import AVFoundation
 import VisionKit
 import NetworkExtension
 import Darwin
+import Network
 
-/// Resolves only the active Wi-Fi interface (en0), never cellular or VPN.
-/// Sony direct networks commonly use 192.168.122.1. Do not guess the
-/// gateway of any other subnet: the manual IP/PC Remote path is separate.
-/// The transport must still verify the camera before enabling actions.
-enum CameraWiFiAddress {
-    static func candidate() -> String? {
-        var interfaces: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&interfaces) == 0, let start = interfaces else { return nil }
-        defer { freeifaddrs(interfaces) }
-        var pointer: UnsafeMutablePointer<ifaddrs>? = start
-        while let current = pointer {
-            let item = current.pointee
-            pointer = item.ifa_next
-            guard String(cString: item.ifa_name) == "en0",
-                  let address = item.ifa_addr, let mask = item.ifa_netmask,
-                  Int32(address.pointee.sa_family) == AF_INET,
-                  Int32(mask.pointee.sa_family) == AF_INET else { continue }
-            let ip = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
-                UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+/// Watches the actual Wi-Fi route, independent of internet availability.
+/// No SSID permissions, cellular/VPN route, private API or multicast entitlement required.
+final class CameraWiFiAddress: @unchecked Sendable {
+    private let monitor=NWPathMonitor(requiredInterfaceType:.wifi)
+    private let lock=NSLock()
+    private var names:Set<String>=[]
+    private var gateways:[String]=[]
+    init(){
+        monitor.pathUpdateHandler={[weak self] path in
+            guard let self else{return}
+            let interfaces=Set(path.availableInterfaces.filter{$0.type == .wifi}.map(\.name))
+            let hosts=path.gateways.compactMap{ endpoint -> String? in
+                guard case .hostPort(let host,_)=endpoint,case .ipv4(let address)=host else{return nil}
+                let bytes=address.rawValue
+                guard bytes.count==4 else{return nil}
+                return bytes.map(String.init).joined(separator:".")
             }
-            let bits = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
-                UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
-            }
-            let sony: UInt32 = 0xc0a87a01
-            guard ip >> 8 == sony >> 8, bits != 0, (~bits) >= 3,
-                  (sony & bits) == (ip & bits), ip != sony else { continue }
-            return "192.168.122.1"
+            self.lock.lock();self.names=interfaces;self.gateways=hosts;self.lock.unlock()
         }
-        return nil
+        monitor.start(queue:DispatchQueue(label:"framepilot.sony.wifi-route"))
+    }
+    func stop(){monitor.cancel()}
+    deinit{monitor.cancel()}
+    func observation()->(candidate:String?,hasIPv4:Bool){
+        lock.lock();let wifiNames=names.isEmpty ? Set(["en0"]):names;let routes=gateways;lock.unlock()
+        // Before the initial Network.framework callback, known iOS Wi-Fi en0
+        // can still supply an address. Never include a cellular or tunnel iface.
+        var interfaces: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&interfaces)==0,let start=interfaces else{return(nil,false)}
+        defer{freeifaddrs(interfaces)}
+        var pointer:UnsafeMutablePointer<ifaddrs>?=start
+        var subnets:[CameraWiFiRoute.Subnet]=[]
+        while let current=pointer{
+            let item=current.pointee;pointer=item.ifa_next
+            guard wifiNames.contains(String(cString:item.ifa_name)),
+                  (item.ifa_flags & UInt32(IFF_UP)) != 0,
+                  (item.ifa_flags & UInt32(IFF_LOOPBACK)) == 0,
+                  let address=item.ifa_addr,let mask=item.ifa_netmask,
+                  Int32(address.pointee.sa_family)==AF_INET,
+                  Int32(mask.pointee.sa_family)==AF_INET else{continue}
+            let ip=address.withMemoryRebound(to:sockaddr_in.self,capacity:1){
+                UInt32(bigEndian:$0.pointee.sin_addr.s_addr)
+            }
+            let bits=mask.withMemoryRebound(to:sockaddr_in.self,capacity:1){
+                UInt32(bigEndian:$0.pointee.sin_addr.s_addr)
+            }
+            if let subnet=CameraWiFiRoute.Subnet(address:CameraWiFiRoute.format(ip),mask:CameraWiFiRoute.format(bits)){subnets.append(subnet)}
+        }
+        return(CameraWiFiRoute.candidate(subnets:subnets,gateways:routes),!subnets.isEmpty)
     }
 }
 

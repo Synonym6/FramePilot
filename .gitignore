@@ -6,3 +6,6 @@ dist/
 xcuserdata/
 Tests/MonitorMathTests
 Tests/CameraWireTests
+
+__pycache__/
+*.pyc

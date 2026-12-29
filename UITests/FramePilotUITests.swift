@@ -207,6 +207,70 @@ final class FramePilotUITests: XCTestCase {
         return (monitor.value as? String ?? "").contains("Скоп готов") || element(app, "fp.scope.overlay").exists
     }
 
+    func testCameraPropertyChoices() throws {
+        let app = XCUIApplication()
+        // Dedicated UI-only synthetic options; no camera permissions, live
+        // connection, or PTP commands. Ordinary DEMO remains read-only.
+        app.launchArguments = ["--ui-property-fixtures"]
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        defer { app.terminate() }
+
+        let iso = app.buttons["fp.property.d21e"]
+        let previous = app.buttons["fp.property.d21e.previous"]
+        let next = app.buttons["fp.property.d21e.next"]
+        XCTAssertTrue(element(app, "fp.property.fixture").waitForExistence(timeout: 20))
+        XCTAssertTrue(iso.waitForExistence(timeout: 10))
+        XCTAssertEqual(iso.value as? String, "100")
+        XCTAssertFalse(previous.isEnabled, "Cannot step below the first advertised ISO")
+        XCTAssertTrue(next.isEnabled)
+        next.tap()
+        waitUntil("One tap increments ISO") { iso.value as? String == "125" }
+
+        // Open independent native List, scroll beyond initial screen and
+        // select one option with exactly one tap.
+        iso.tap()
+        let done = app.buttons["fp.property.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let list = element(app, "fp.property.options")
+        let far = app.buttons["fp.property.d21e.option.32000"]
+        for _ in 0..<12 {
+            if far.exists && far.isHittable { break }
+            if list.exists && list.isHittable { list.swipeUp() }
+            else { app.swipeUp() }
+        }
+        XCTAssertTrue(far.waitForExistence(timeout: 8), "Last ISO choice must be reachable by scrolling")
+        XCTAssertTrue(far.isHittable)
+        shot(app, name: "05-camera-iso-list")
+        far.tap()
+        waitUntil("Single selection dismisses property sheet") { !done.exists }
+        waitUntil("Selected ISO displayed") { iso.value as? String == "32000" }
+        XCTAssertFalse(next.isEnabled, "Cannot step past the last advertised ISO")
+        XCTAssertTrue(previous.isEnabled)
+        previous.tap()
+        waitUntil("One tap decrements ISO") { iso.value as? String == "25600" }
+
+        // A second setting uses the same component, including signed
+        // wire values for exposure compensation rather than unsigned sort.
+        let exposure = app.buttons["fp.property.5010"]
+        let strip = element(app, "fp.properties.strip")
+        for _ in 0..<12 {
+            if exposure.exists && exposure.isHittable { break }
+            guard strip.exists, strip.isHittable else { break }
+            strip.swipeLeft()
+        }
+        XCTAssertTrue(exposure.waitForExistence(timeout: 8))
+        XCTAssertTrue(exposure.isHittable)
+        XCTAssertEqual(exposure.value as? String, "+0.0 EV")
+        let exposurePrevious = app.buttons["fp.property.5010.previous"]
+        // Reveal the previous control if the strip ends at the card center.
+        if !exposurePrevious.isHittable { strip.swipeLeft() }
+        XCTAssertTrue(exposurePrevious.isHittable)
+        exposurePrevious.tap()
+        waitUntil("Signed EV decrements correctly") { exposure.value as? String == "-0.5 EV" }
+        shot(app, name: "06-camera-property-step")
+    }
+
     func testConnectionChoices() throws {
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait

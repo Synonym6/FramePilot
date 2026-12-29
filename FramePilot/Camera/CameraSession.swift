@@ -110,7 +110,7 @@ enum CameraStatus: Equatable {
     func connectSmartphone(host:String){
         guard !isBusy else{return}
         guard let cleaned=localHost(host) else{
-            diagnostic="Не найден локальный адрес Wi-Fi камеры."
+            diagnostic="Укажи IPv4 камеры из поля «Маршрутизатор» сети DIRECT в настройках Wi-Fi."
             status = .error("Не найдена сеть камеры")
             return
         }
@@ -121,7 +121,10 @@ enum CameraStatus: Equatable {
         begin(WiFiPTPLink(host:cleaned,wifiOnly:true))
     }
     func disconnect(){
-        if isBusy {pendingDisconnect=true;diagnostic="Завершаю команду перед отключением.";return}
+        // A queued operation has not touched the camera yet, so cancel it.
+        // An operation already dequeued may hold a shutter/movie button down;
+        // defer closing only in that case, allowing its release to finish.
+        if isBusy && queued.isEmpty {pendingDisconnect=true;diagnostic="Завершаю команду перед отключением.";return}
         pendingDisconnect=false
         wantedUSB=false;browser?.stop()
         epoch=UUID();loop?.cancel();loop=nil
@@ -163,7 +166,7 @@ enum CameraStatus: Equatable {
                 self.link=nil
                 self.resetDevice()
                 self.status = .error(error.localizedDescription)
-                self.diagnostic=(mobile ? "Проверь Smartphone Connection, Wi-Fi камеры и доступ к локальной сети. ":"Проверь PC Remote, способ соединения и доступ к локальной сети. ")+error.localizedDescription
+                self.diagnostic=(mobile ? "Камера не ответила в режиме подключения смартфона. На Sony открой «Подкл. смартфона → Соединение», выключи PC Remote, на iPhone разреши FramePilot доступ к локальной сети. Для DIRECT отсутствие интернета нормально; можно указать IP из поля «Маршрутизатор» вручную. ":"Проверь PC Remote, способ соединения и доступ к локальной сети. ")+error.localizedDescription
             }
         }
     }
@@ -289,8 +292,9 @@ enum CameraStatus: Equatable {
                     let op=queued.removeFirst();isBusy=true
                     do{
                         try await perform(op,l,id)
-                        try await Task.sleep(nanoseconds:180_000_000)
-                        try await refresh(l,id)
+                        try ensureActive(id)
+                        if pendingDisconnect{isBusy=false;disconnect();return}
+                        try await confirmReadback(op,l,id)
                         try ensureActive(id)
                         switch op{
                         case .record(let start):
@@ -354,6 +358,30 @@ enum CameraStatus: Equatable {
             }
         }
     }
+    private func confirmReadback(_ op:Operation,_ l:CameraLink,_ id:UUID)async throws{
+        // Sony may acknowledge a setting/movie button before the published
+        // state changes. Poll only descriptors; never retry the write/toggle.
+        let deadline=DispatchTime.now().uptimeNanoseconds+2_000_000_000
+        try await Task.sleep(nanoseconds:180_000_000)
+        try ensureActive(id)
+        guard !pendingDisconnect else{return}
+        try await refresh(l,id)
+        try ensureActive(id)
+        while !pendingDisconnect && DispatchTime.now().uptimeNanoseconds<deadline {
+            let confirmed:Bool
+            switch op {
+            case .record(let start): confirmed=recording==start
+            case .set(let code,let value): confirmed=allProperties[code]?.value==value
+            default:return
+            }
+            if confirmed{return}
+            try await Task.sleep(nanoseconds:220_000_000)
+            try ensureActive(id)
+            guard !pendingDisconnect,DispatchTime.now().uptimeNanoseconds<deadline else{return}
+            try await refresh(l,id)
+            try ensureActive(id)
+        }
+    }
     private func button(_ l:CameraLink,_ id:UUID,_ code:UInt16,_ down:Bool)async throws {
         guard controls.contains(code) else{throw CameraWireError.unsupported}
         _ = try await send(l,id,0x9207,protocolVersion>=300 ? [UInt32(code),1]:[UInt32(code)],CameraWire.bytes(4,down ? 2:1))
@@ -362,6 +390,7 @@ enum CameraStatus: Equatable {
         switch op{
         case .set(let code,let value):
             guard CameraWire.userCodes.contains(code),let p=allProperties[code],p.writable,p.options.contains(value) else{throw CameraWireError.unsupported}
+            if p.value==value{return}
             _ = try await send(l,id,0x9205,[UInt32(code),1],CameraWire.bytes(p.dataType,value))
         case .focus:
             try await button(l,id,0xD2C1,true)
@@ -380,7 +409,8 @@ enum CameraStatus: Equatable {
                 try? await button(l,id,0xD2C2,false);try? await button(l,id,0xD2C1,false);throw error
             }
         case .record(let start):
-            guard canRecord,recording != start else{throw CameraWireError.unsupported}
+            guard canRecord else{throw CameraWireError.unsupported}
+            if recording==start{return}
             // Remote movie-button action is a press/release pair (Sony SDIO).
             try await button(l,id,0xD2C8,true)
             do{try await Task.sleep(nanoseconds:80_000_000);try await button(l,id,0xD2C8,false)}

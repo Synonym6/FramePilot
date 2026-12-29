@@ -25,9 +25,17 @@ struct FramePilotView: View {
     @State private var showConnection = false
     @State private var showCameraQR = false
     @State private var discoveringCamera = false
+    @State private var smartphoneAddress = ""
+    @State private var showSmartphoneAddress = false
+    @State private var discoveryID = UUID()
     @State private var discoveredCameraHint: String?
     @State private var discoveryTask: Task<Void, Never>?
     @State private var activeTool: MonitorTool?
+    @State private var selectedProperty: PropertySelection?
+    @State private var pendingProperty: UInt16?
+    #if DEBUG
+    @State private var fixtureProperties = FramePilotView.makePropertyFixtures()
+    #endif
     @State private var locked = false
     @State private var showDiagnostics = false
     @State private var zoom: CGFloat = 1
@@ -94,6 +102,12 @@ struct FramePilotView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+        .sheet(item: $selectedProperty) { selection in
+            propertySheet(selection.code)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationContentInteraction(.scrolls)
+        }
         .sheet(isPresented: $showDiagnostics) {
             diagnosticsSheet
                 .presentationDetents([.medium, .large])
@@ -126,11 +140,16 @@ struct FramePilotView: View {
                 if processor.monitorRecording || processor.monitorPreparing { processor.stopMonitorRecording() }
             }
         }
+        .onReceive(camera.$isBusy) { busy in
+            if !busy { pendingProperty = nil }
+        }
         .onReceive(camera.$status) { state in
             if case .connected = state {
                 if let frame = camera.frame { processor.submit(frame); lastFrameAt = .now }
                 showConnection = false
             } else {
+                if !propertyFixturesEnabled { selectedProperty = nil }
+                pendingProperty = nil
                 lastFrameAt = nil
                 stale = false
                 zoom = 1
@@ -246,7 +265,7 @@ struct FramePilotView: View {
             }
             Button {
                 locked.toggle()
-                if locked { activeTool = nil; showConnection = false; showDiagnostics = false }
+                if locked { activeTool = nil; selectedProperty = nil; showConnection = false; showDiagnostics = false }
             } label: {
                 Image(systemName: locked ? "lock.fill" : "lock.open")
                     .font(.system(size: 18, weight: .medium))
@@ -975,10 +994,44 @@ struct FramePilotView: View {
         }
     }
 
+    private struct PropertySelection: Identifiable {
+        let code: UInt16
+        var id: UInt16 { code }
+    }
+
+    private var propertyFixturesEnabled: Bool {
+        #if DEBUG
+        return !connected && ProcessInfo.processInfo.arguments.contains("--ui-property-fixtures")
+        #else
+        return false
+        #endif
+    }
+
+    private var shownProperties: [CameraProperty] {
+        #if DEBUG
+        if propertyFixturesEnabled { return fixtureProperties }
+        #endif
+        return camera.properties
+    }
+
+    private var propertyEditingEnabled: Bool {
+        (connected || propertyFixturesEnabled) && !locked && !camera.isBusy
+    }
+
+    private func propertyID(_ code: UInt16) -> String {
+        String(format: "fp.property.%04x", Int(code))
+    }
+
     private var propertyStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        ScrollView(.horizontal, showsIndicators: true) {
             HStack(spacing: 6) {
-                if camera.properties.isEmpty {
+                if propertyFixturesEnabled {
+                    Text("DEMO · параметры")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("fp.property.fixture")
+                }
+                if shownProperties.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("НАСТРОЙКИ КАМЕРЫ").tracking(0.6)
                             .font(.system(size: 9, weight: .semibold))
@@ -991,41 +1044,202 @@ struct FramePilotView: View {
                     .frame(minHeight: 44)
                     .background(fpPanel, in: RoundedRectangle(cornerRadius: 9))
                 } else {
-                    ForEach(camera.properties, id: \.code) { property in
-                        if property.writable && uniqueOptions(property.options).count > 1 {
-                            Menu {
-                                ForEach(uniqueOptions(property.options), id: \.self) { option in
-                                    Button {
-                                        camera.setProperty(property, value: option)
-                                    } label: {
-                                        HStack {
-                                            Text(property.label(for: option))
-                                            if property.value == option { Image(systemName: "checkmark") }
-                                        }
-                                    }
+                    ForEach(shownProperties, id: \.code) { property in
+                        if property.writable && orderedOptions(property).count > 1 {
+                            HStack(spacing: 1) {
+                                propertyStepButton(property, direction: -1)
+                                Button {
+                                    selectedProperty = PropertySelection(code: property.code)
+                                } label: {
+                                    parameterLabel(name: property.name, value: property.displayValue, writable: true, pending: pendingProperty == property.code)
                                 }
-                            } label: {
-                                parameterLabel(name: property.name, value: property.label(for: property.value), writable: true)
+                                .buttonStyle(.plain)
+                                .disabled(!propertyEditingEnabled)
+                                .accessibilityLabel(property.name)
+                                .accessibilityValue(pendingProperty == property.code ? property.displayValue + ", применяется" : property.displayValue)
+                                .accessibilityIdentifier(propertyID(property.code))
+                                propertyStepButton(property, direction: 1)
                             }
-                            .disabled(!connected || locked || camera.isBusy)
-                            .accessibilityLabel(property.name)
-                            .accessibilityValue(property.label(for: property.value))
+                            .background(fpPanel, in: RoundedRectangle(cornerRadius: 10))
                         } else {
-                            parameterLabel(name: property.name, value: property.label(for: property.value), writable: false)
+                            parameterLabel(name: property.name, value: property.displayValue, writable: false)
                         }
                     }
                 }
             }
         }
         .accessibilityLabel("Параметры камеры")
+        .accessibilityIdentifier("fp.properties.strip")
     }
 
-    private func uniqueOptions(_ options: [UInt64]) -> [UInt64] {
+    /// Keep exact wire values. Numeric exposure choices are ordered by the
+    /// value a photographer sees, not unsigned wire representations.
+    /// Enumerated modes retain the camera's advertised order.
+    private func orderedOptions(_ property: CameraProperty) -> [UInt64] {
         var seen = Set<UInt64>()
-        return options.filter { seen.insert($0).inserted }
+        let unique = property.options.filter { seen.insert($0).inserted }
+        func sortValue(_ v: UInt64) -> Double? {
+            switch property.code {
+            case 0xD21E:
+                let iso = v & 0x00FF_FFFF
+                return iso == 0xFF_FFFF ? 0 : Double(iso)
+            case 0x5007:
+                return v == 0 || v == 0xffff ? Double.greatestFiniteMagnitude : Double(v)
+            case 0xD20D:
+                let n = (v >> 16) & 0xffff, d = v & 0xffff
+                return d == 0 ? Double.greatestFiniteMagnitude : Double(n) / Double(d)
+            case 0x5010:
+                return Double(Int16(bitPattern: UInt16(truncatingIfNeeded: v)))
+            case 0xD20F:
+                return Double(v)
+            default: return nil
+            }
+        }
+        guard let first = unique.first, sortValue(first) != nil else { return unique }
+        return unique.enumerated().sorted {
+            let lhs = sortValue($0.element) ?? 0, rhs = sortValue($1.element) ?? 0
+            return lhs == rhs ? $0.offset < $1.offset : lhs < rhs
+        }.map { $0.element }
     }
 
-    private func parameterLabel(name: String, value: String, writable: Bool) -> some View {
+    private func neighbor(_ property: CameraProperty, direction: Int) -> UInt64? {
+        let options = orderedOptions(property)
+        guard let index = options.firstIndex(of: property.value) else { return nil }
+        let next = index + direction
+        guard options.indices.contains(next) else { return nil }
+        return options[next]
+    }
+
+    private func propertyStepButton(_ property: CameraProperty, direction: Int) -> some View {
+        let enabled = propertyEditingEnabled && property.writable && neighbor(property, direction: direction) != nil
+        return Button {
+            // Resolve again at the time of the tap; polling may have changed
+            // the supported options while this view was on screen.
+            guard let latest = shownProperties.first(where: { $0.code == property.code }),
+                  let option = neighbor(latest, direction: direction) else { return }
+            applyProperty(code: latest.code, option: option)
+        } label: {
+            Image(systemName: direction < 0 ? "chevron.down" : "chevron.up")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(enabled ? fpAccent : fpMuted.opacity(0.42))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(property.name + (direction < 0 ? ", предыдущее значение" : ", следующее значение"))
+        .accessibilityIdentifier(propertyID(property.code) + (direction < 0 ? ".previous" : ".next"))
+    }
+
+    private func applyProperty(code: UInt16, option: UInt64) {
+        guard propertyEditingEnabled,
+              let property = shownProperties.first(where: { $0.code == code }),
+              property.writable, property.options.contains(option), property.value != option else { return }
+        #if DEBUG
+        if propertyFixturesEnabled {
+            // Isolated UI test fixture. It never feeds CameraSession or
+            // advertises a real connection, and is absent from Release.
+            if let index = fixtureProperties.firstIndex(where: { $0.code == code }) {
+                fixtureProperties[index] = CameraProperty(code: property.code, name: property.name, value: option,
+                    options: property.options, writable: property.writable, dataType: property.dataType, textValue: property.textValue)
+            }
+            return
+        }
+        #endif
+        guard connected else { return }
+        camera.setProperty(property, value: option)
+        if camera.isBusy { pendingProperty = property.code }
+    }
+
+    private func propertySheet(_ code: UInt16) -> some View {
+        NavigationStack {
+            if let property = shownProperties.first(where: { $0.code == code }) {
+                let options = orderedOptions(property)
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        propertyStepButton(property, direction: -1)
+                        VStack(spacing: 2) {
+                            Text(property.displayValue)
+                                .font(.system(.title2, design: .monospaced).weight(.semibold))
+                                .foregroundStyle(fpAccent)
+                                .accessibilityIdentifier(propertyID(code) + ".current")
+                            Text(camera.isBusy ? "Ожидаем подтверждения камеры…" :
+                                    propertyFixturesEnabled ? "DEMO · без камеры" : "Текущее значение")
+                                .font(.caption).foregroundStyle(fpMuted)
+                        }
+                        .frame(maxWidth: .infinity)
+                        propertyStepButton(property, direction: 1)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(fpPanel)
+                    ScrollViewReader { proxy in
+                        List {
+                            ForEach(options, id: \.self) { option in
+                                Button {
+                                    applyProperty(code: code, option: option)
+                                    selectedProperty = nil
+                                } label: {
+                                    HStack {
+                                        Text(property.label(for: option))
+                                            .font(.system(.body, design: .monospaced))
+                                        Spacer()
+                                        if property.value == option {
+                                            Image(systemName: "checkmark")
+                                                .foregroundStyle(fpAccent)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(!propertyEditingEnabled || !property.writable)
+                                .accessibilityIdentifier(propertyID(code) + ".option." + String(option))
+                                .accessibilityAddTraits(property.value == option ? .isSelected : [])
+                                .id(option)
+                            }
+                        }
+                        .listStyle(.plain)
+                        .accessibilityIdentifier("fp.property.options")
+                        .onAppear {
+                            if options.contains(property.value) {
+                                proxy.scrollTo(property.value, anchor: .center)
+                            }
+                        }
+                    }
+                }
+                .navigationTitle(property.name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) {
+                    Button("Готово") { selectedProperty = nil }
+                        .accessibilityIdentifier("fp.property.done")
+                } }
+            } else {
+                ContentUnavailableView("Параметр недоступен", systemImage: "exclamationmark.triangle")
+                    .toolbar { ToolbarItem(placement: .cancellationAction) {
+                        Button("Готово") { selectedProperty = nil }
+                    } }
+            }
+        }
+    }
+
+    #if DEBUG
+    private static func makePropertyFixtures() -> [CameraProperty] {
+        let iso: [UInt64] = [100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250,
+                             1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000, 10000, 12800,
+                             16000, 20000, 25600, 32000]
+        return [
+            CameraProperty(code: 0xD21E, name: "ISO", value: 100, options: iso, writable: true, dataType: 6),
+            CameraProperty(code: 0xD20D, name: "Выдержка", value: 0x10032, options: [0x10064, 0x10032, 0x10019], writable: true, dataType: 6),
+            CameraProperty(code: 0x5007, name: "Диафрагма", value: 280, options: [180, 280, 400, 560, 800, 1100], writable: true, dataType: 4),
+            CameraProperty(code: 0x5005, name: "Баланс белого", value: 2, options: [2, 4, 5, 6, 7, 0x8010, 0x8011, 0x8012], writable: true, dataType: 4),
+            CameraProperty(code: 0xD20F, name: "Температура WB", value: 5600, options: [2500, 3200, 4000, 5600, 6500, 8500], writable: true, dataType: 4),
+            CameraProperty(code: 0x5010, name: "Экспокоррекция", value: 0, options: [64536, 65036, 0, 500, 1000], writable: true, dataType: 3)
+        ]
+    }
+    #endif
+
+    private func parameterLabel(name: String, value: String, writable: Bool, pending: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(name.uppercased())
                 .font(.system(size: 9, weight: .semibold))
@@ -1036,9 +1250,15 @@ struct FramePilotView: View {
                 Text(value).font(.system(size: 13, weight: .semibold, design: .monospaced))
                     .lineLimit(1)
                 if writable {
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(fpAccent)
+                    if pending {
+                        ProgressView().controlSize(.mini).tint(fpAccent)
+                            .frame(width: 11, height: 11)
+                    } else {
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(fpAccent)
+                            .frame(width: 11, height: 11)
+                    }
                 }
             }
         }
@@ -1120,6 +1340,8 @@ struct FramePilotView: View {
                     Text(error).font(.caption2).foregroundStyle(.orange).lineLimit(2)
                 } else if case .error(let message) = camera.status {
                     Text(message).font(.caption2).foregroundStyle(.orange).lineLimit(2)
+                } else if camera.isBusy {
+                    Text("Выполняется команда…").font(.caption2).foregroundStyle(fpAccent).lineLimit(1)
                 } else {
                     Text(camera.diagnostic.isEmpty ? "Локальное подключение · без облака" : camera.diagnostic)
                         .font(.caption2)
@@ -1232,6 +1454,29 @@ struct FramePilotView: View {
                             Label(discoveredCameraHint, systemImage: "info.circle")
                                 .font(.footnote).foregroundStyle(.orange)
                         }
+                        DisclosureGroup("Указать IP камеры вручную", isExpanded: $showSmartphoneAddress) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("В Настройки → Wi-Fi → ⓘ рядом с DIRECT-… найдите поле «Маршрутизатор» и введите его адрес. Оставьте на Sony режим подключения смартфона.")
+                                    .font(.footnote).foregroundStyle(fpMuted)
+                                TextField("IP камеры / маршрутизатора", text: $smartphoneAddress)
+                                    .keyboardType(.numbersAndPunctuation)
+                                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                    .padding(12).frame(minHeight: 44)
+                                    .background(fpBackground, in: RoundedRectangle(cornerRadius: 10))
+                                    .accessibilityIdentifier("fp.connect.smartphone.ip")
+                                Button {
+                                    discoveredCameraHint = nil
+                                    camera.connectSmartphone(host: smartphoneAddress)
+                                } label: {
+                                    Label("Подключиться к смартфонному режиму", systemImage: "wifi")
+                                        .frame(maxWidth: .infinity, minHeight: 44)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(smartphoneAddress.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }.padding(.top, 8)
+                        }
+                        .disabled(connected || connecting || discoveringCamera)
+                        .tint(fpAccent)
                     }
                     .padding(14)
                     .background(fpPanel, in: RoundedRectangle(cornerRadius: 14))
@@ -1311,6 +1556,7 @@ struct FramePilotView: View {
             // The QR sheet does not dismiss the parent. Cancelling the parent
             // prevents delayed network attempts after the user leaves.
             if !showCameraQR {
+                discoveryID = UUID()
                 discoveryTask?.cancel()
                 discoveryTask = nil
                 discoveringCamera = false
@@ -1323,21 +1569,36 @@ struct FramePilotView: View {
         discoveredCameraHint = nil
         discoveringCamera = true
         discoveryTask?.cancel()
+        let attempt=UUID();discoveryID=attempt
         discoveryTask = Task { @MainActor in
-            defer { discoveringCamera = false; discoveryTask = nil }
-            // Hotspot API acceptance precedes DHCP. A short wait lets iOS
-            // switch Wi-Fi; no scanning or network request happens meanwhile.
+            defer {
+                if discoveryID==attempt {discoveringCamera=false;discoveryTask=nil}
+            }
+            // Wait for DHCP and the actual Wi-Fi route even when there is no
+            // Internet on Sony's hotspot. No network scans or cellular fallback.
+            let route=CameraWiFiAddress()
+            defer { route.stop() }
             if joinedBySystem { try? await Task.sleep(nanoseconds: 2_500_000_000) }
-            for _ in 0..<12 {
-                guard !Task.isCancelled, showConnection else { return }
-                if let address = CameraWiFiAddress.candidate() {
-                    // Only the confirmed Sony direct subnet is accepted.
+            var hasAddress=false
+            for tick in 0..<18 {
+                guard !Task.isCancelled, showConnection,discoveryID==attempt else { return }
+                let observation=route.observation()
+                hasAddress=hasAddress || observation.hasIPv4
+                // Give NWPathMonitor its initial route callback before using
+                // the observed Wi-Fi interface's same-subnet fallback.
+                if tick>=2,let address=observation.candidate {
+                    smartphoneAddress=address
                     camera.connectSmartphone(host: address)
                     return
                 }
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
-            discoveredCameraHint = "Сеть Sony не обнаружена. Подключитесь к DIRECT-… в Настройки → Wi-Fi и попробуйте снова; для другой сети используйте режим PC Remote с IP-адресом."
+            guard !Task.isCancelled,showConnection,discoveryID==attempt else{return}
+            showSmartphoneAddress=true
+            discoveredCameraHint=hasAddress
+                ? "Wi-Fi есть, но IP камеры не определился. В Настройки → Wi-Fi → ⓘ у сети DIRECT-… найдите «Маршрутизатор» и введите его ниже. Разрешите «Локальная сеть» для FramePilot."
+                : "iPhone ещё не получил локальный IPv4 от камеры. Проверьте подключение к DIRECT-… и подождите получения IP; если интернет недоступен, это нормально. Разрешите «Локальная сеть» для FramePilot."
+
         }
     }
 
@@ -1516,6 +1777,7 @@ private struct LUTPanel: View {
     @State private var showImporter = false
     @State private var importError: String?
     @State private var confirmRemoval=false
+    @State private var removalID: UUID?
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let name = processor.lutName {
@@ -1532,21 +1794,39 @@ private struct LUTPanel: View {
             if !processor.savedLUTs.isEmpty {
                 VStack(spacing: 6) {
                     ForEach(processor.savedLUTs) { item in
-                        Button {
-                            processor.selectLUT(item.id)
-                        } label: {
-                            HStack {
-                                VStack(alignment:.leading,spacing:4){
-                                    Text(item.name).lineLimit(2).font(.subheadline.weight(.medium))
-                                    Text("\(item.dimension)³ · 3D LUT").font(.caption).foregroundStyle(fpMuted)
+                        HStack(spacing: 0) {
+                            Button {
+                                processor.selectLUT(item.id)
+                                importError=nil
+                            } label: {
+                                HStack {
+                                    VStack(alignment:.leading,spacing:4){
+                                        Text(item.name).lineLimit(2).font(.subheadline.weight(.medium))
+                                        Text("\(item.dimension)³ · 3D LUT").font(.caption).foregroundStyle(fpMuted)
+                                    }
+                                    Spacer()
+                                    if processor.activeLUTID==item.id {
+                                        Image(systemName:"checkmark.circle.fill").foregroundStyle(fpAccent)
+                                    }
                                 }
-                                Spacer()
-                                if processor.activeLUTID==item.id {
-                                    Image(systemName:"checkmark.circle.fill").foregroundStyle(fpAccent)
-                                }
-                            }.padding(.horizontal,12).padding(.vertical,8).frame(minHeight:44)
-                                .background(fpPanel,in:RoundedRectangle(cornerRadius:10))
-                        }.buttonStyle(.plain).disabled(processor.lutLoading)
+                                .padding(.horizontal,12).padding(.vertical,8).frame(minHeight:44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(processor.lutLoading)
+                            Button(role: .destructive) {
+                                removalID=item.id
+                                confirmRemoval=true
+                            } label: {
+                                Image(systemName:"trash")
+                                    .foregroundStyle(fpMuted)
+                                    .frame(width:44,height:44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).disabled(processor.lutLoading)
+                            .accessibilityLabel("Удалить копию LUT " + item.name)
+                        }
+                        .background(fpPanel,in:RoundedRectangle(cornerRadius:10))
                     }
                 }
             }
@@ -1569,22 +1849,18 @@ private struct LUTPanel: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("fp.lut.import")
             .disabled(processor.lutLoading)
-            Button(role: .destructive) {
-                confirmRemoval=true
-            } label: {
-                Text("Удалить выбранный LUT из библиотеки")
-                    .frame(minHeight: 44)
-            }
-            .disabled(processor.lutName == nil || processor.lutLoading)
             if let error = importError ?? processor.error {
                 Text(error).font(.footnote).foregroundStyle(.orange)
             }
             Text("Библиотека до 16 LUT хранится локально. Преобразование цвета применяется к изображению на iPhone. Оно не загружается в прошивку камеры и не записывается в исходное видео.")
                 .font(.caption).foregroundStyle(fpMuted)
         }
-        .confirmationDialog("Удалить выбранный LUT из FramePilot? Исходный .cube не изменится.",isPresented:$confirmRemoval,titleVisibility:.visible) {
-            Button("Удалить копию LUT",role:.destructive){processor.clearLUT();importError=nil}
-            Button("Отмена",role:.cancel){}
+        .confirmationDialog("Удалить копию LUT из FramePilot? Исходный .cube не изменится.",isPresented:$confirmRemoval,titleVisibility:.visible) {
+            Button("Удалить копию LUT",role:.destructive){
+                if let id=removalID {processor.removeLUT(id)}
+                removalID=nil;importError=nil
+            }
+            Button("Отмена",role:.cancel){removalID=nil}
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [UTType(filenameExtension: "cube") ?? .data, .data]) { result in
             switch result {

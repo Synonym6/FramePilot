@@ -152,7 +152,11 @@ private final class RenderPipeline {
         if settings.zebra || settings.falseColor || settings.peaking || (!settings.scopesPostLUT && settings.scope != .off) {
             pre=try makeSample(normalized)
         }
-        if settings.scopesPostLUT && settings.scope != .off { post=try makeSample(result) }
+        if settings.scopesPostLUT && settings.scope != .off {
+            // Without a LUT both exposure and scope sources are identical.
+            if !needsLUT, let pre=pre {post=pre}
+            else {post=try makeSample(result)}
+        }
         let overlay=try pre.flatMap{ try MonitorMath.overlay($0,settings:settings) }.flatMap { Self.imageFromFrame($0,alpha:true) }
         let scope=try (settings.scopesPostLUT ? post:pre).flatMap { try MonitorMath.scope($0,kind:settings.scope) }.flatMap { Self.imageFromFrame($0,alpha:false) }
         return RenderedMonitorFrame(preview:preview,overlay:overlay,scope:scope,resolution:"\(Int(e.width)) × \(Int(e.height))")
@@ -187,6 +191,8 @@ struct SavedLUT: Identifiable, Codable, Equatable {
         didSet { if oldValue != settings { if let encoded=try? JSONEncoder().encode(settings){UserDefaults.standard.set(encoded,forKey:"framepilot.monitorSettings")};reprocess() } }
     }
     private let queue=DispatchQueue(label:"framepilot.processing",qos:.userInitiated)
+    // Slow document-provider reads and LUT parsing must not block live rendering.
+    private let fileQueue=DispatchQueue(label:"framepilot.monitor-files",qos:.utility)
     private let pipeline=RenderPipeline()
     private var lut: CubeLUT?
     private var lastSource: UIImage?
@@ -212,11 +218,32 @@ struct SavedLUT: Identifiable, Codable, Equatable {
     private var lutDirectory:URL? {
         FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first?.appendingPathComponent("FramePilot/LUTs",isDirectory:true)
     }
+    private var clipsDirectory:URL? {
+        FileManager.default.urls(for:.documentDirectory,in:.userDomainMask).first?.appendingPathComponent("MonitorClips",isDirectory:true)
+    }
+    private func restoreLastClip() {
+        let defaults=UserDefaults.standard
+        guard let filename=defaults.string(forKey:"framepilot.lastClip") else{return}
+        guard let directory=clipsDirectory,
+              let url=MonitorClipPersistence.resolve(filename,in:directory) else {
+            defaults.removeObject(forKey:"framepilot.lastClip");return
+        }
+        lastClip=url
+    }
+    @discardableResult private func rememberCompletedClip(_ url:URL)->Bool {
+        guard let directory=clipsDirectory,
+              let existing=MonitorClipPersistence.resolve(url.lastPathComponent,in:directory),
+              existing.standardizedFileURL==url.standardizedFileURL else{return false}
+        lastClip=existing
+        UserDefaults.standard.set(existing.lastPathComponent,forKey:"framepilot.lastClip")
+        return true
+    }
     private func persistLUTIndex(){
         if let data=try? JSONEncoder().encode(savedLUTs){UserDefaults.standard.set(data,forKey:"framepilot.lutLibrary")}
         UserDefaults.standard.set(activeLUTID?.uuidString,forKey:"framepilot.selectedLUT")
     }
     init() {
+        restoreLastClip()
         if let data=UserDefaults.standard.data(forKey:"framepilot.monitorSettings"),let stored=try? JSONDecoder().decode(MonitorSettings.self,from:data){settings=stored}
         if let data=UserDefaults.standard.data(forKey:"framepilot.lutLibrary"),let list=try? JSONDecoder().decode([SavedLUT].self,from:data){savedLUTs=Array(list.prefix(16))}
         let selected=UserDefaults.standard.string(forKey:"framepilot.selectedLUT").flatMap{UUID(uuidString:$0)}
@@ -265,7 +292,7 @@ struct SavedLUT: Identifiable, Codable, Equatable {
         guard let directory=lutDirectory else{error="Локальное хранилище LUT недоступно.";return}
         lutLoading=true;lutRevision += 1; let revision=lutRevision
         let id=UUID(),destination=directory.appendingPathComponent(id.uuidString+".cube")
-        queue.async { [weak self] in
+        fileQueue.async { [weak self] in
             let outcome=Result { () throws -> CubeLUT in
                 let managed=url.startAccessingSecurityScopedResource()
                 defer { if managed {url.stopAccessingSecurityScopedResource()} }
@@ -292,7 +319,7 @@ struct SavedLUT: Identifiable, Codable, Equatable {
         guard !lutLoading,let entry=savedLUTs.first(where:{$0.id==id}),let directory=lutDirectory else{return}
         lutLoading=true;lutRevision += 1;let revision=lutRevision
         let source=directory.appendingPathComponent(id.uuidString+".cube")
-        queue.async { [weak self] in
+        fileQueue.async { [weak self] in
             let result=Result{()throws->CubeLUT in
                 let data=try readBoundedFile(source,maximum:20_000_000)
                 guard let text=String(data:data,encoding:.utf8) else{throw MonitorMathError.malformed("Сохранённый LUT повреждён.")}
@@ -303,7 +330,17 @@ struct SavedLUT: Identifiable, Codable, Equatable {
                 self.lutLoading=false
                 switch result {
                 case .success(let cube):self.applyLUT(cube,id:id,enable:enable)
-                case .failure(let e):self.error=e.localizedDescription
+                case .failure(let e):
+                    // A missing/corrupt startup LUT is not actually active.
+                    // Preserve a previously working LUT when switching fails.
+                    if self.lut == nil {
+                        self.activeLUTID=nil
+                        self.lutName=nil
+                        self.settings.lutEnabled=false
+                        self.persistLUTIndex()
+                        self.reprocess()
+                    }
+                    self.error=e.localizedDescription
                 }
             }
         }
@@ -314,7 +351,7 @@ struct SavedLUT: Identifiable, Codable, Equatable {
     }
     func importReference(url:URL) {
         referenceRevision += 1; let revision=referenceRevision
-        queue.async { [weak self] in
+        fileQueue.async { [weak self] in
             let result=Result { () throws -> UIImage in
                 let managed=url.startAccessingSecurityScopedResource()
                 defer {if managed {url.stopAccessingSecurityScopedResource()}}
@@ -355,12 +392,24 @@ struct SavedLUT: Identifiable, Codable, Equatable {
         return String(format:"#%02X%02X%02X · %d IRE",bytes[0],bytes[1],bytes[2],luma)
     }
     func clearLUT() {
-        guard !lutLoading,let selected=activeLUTID else{return}
-        lutRevision += 1;lutContentVersion += 1;lut=nil;lutName=nil;activeLUTID=nil
-        settings.lutEnabled=false
-        savedLUTs.removeAll{$0.id==selected};persistLUTIndex()
-        if let url=lutDirectory?.appendingPathComponent(selected.uuidString+".cube"){queue.async{try? FileManager.default.removeItem(at:url)}}
-        reprocess()
+        guard let selected=activeLUTID else{return}
+        removeLUT(selected)
+    }
+    // Remove an explicit library copy, including an inactive or unreadable LUT.
+    // The calling UI must confirm the deletion; the original imported file is untouched.
+    func removeLUT(_ id:UUID) {
+        guard !lutLoading,savedLUTs.contains(where:{$0.id==id}) else{return}
+        lutRevision += 1
+        let wasActive=activeLUTID==id
+        if wasActive {
+            lutContentVersion += 1;lut=nil;lutName=nil;activeLUTID=nil
+            settings.lutEnabled=false
+        }
+        savedLUTs.removeAll{$0.id==id};persistLUTIndex()
+        if let url=lutDirectory?.appendingPathComponent(id.uuidString+".cube"){
+            fileQueue.async{try? FileManager.default.removeItem(at:url)}
+        }
+        if wasActive{reprocess()}
     }
     var previewFresh:Bool { guard let at=lastPreviewAt else{return false};let age=Date().timeIntervalSince(at);return age>=0 && age<1.5 }
     func startMonitorRecording() {
@@ -443,11 +492,15 @@ struct SavedLUT: Identifiable, Codable, Equatable {
                 defer {self.monitorFinalizing=false}
                 switch result {
                 case .success(let clip):
-                    self.lastClip=clip.url
+                    guard self.rememberCompletedClip(clip.url) else {
+                        self.error="Сохранённый клип недоступен.";return
+                    }
                     if let micURL=micURL,let micStart=micStart{
                         do {
                             let merged=try await Self.mergeAudio(video:clip.url,audio:micURL,offset:micStart-clip.videoStart)
-                            self.lastClip=merged
+                            guard self.rememberCompletedClip(merged) else {
+                                throw MonitorMathError.malformed("Объединённый клип недоступен.")
+                            }
                             try? FileManager.default.removeItem(at:clip.url)
                             try? FileManager.default.removeItem(at:micURL)
                         }catch {self.error="Клип без звука сохранён; объединение аудио не удалось: "+error.localizedDescription}
