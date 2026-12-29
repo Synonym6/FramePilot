@@ -14,7 +14,7 @@
 
 ## Verified native baseline
 - GitHub Actions run #4 (commit `fbc0179`) succeeded using Xcode 26.6 / iPhoneOS SDK 26.5. 575 + 51 + 1,924 = 2,550 assertions, plus 1,866 truncated descriptors and 5,000 malformed packet cases.
-- iPhone 17 Pro simulator iOS 26.5: 1 expanded XCTest, 0 failures; raw run #4 application landscape screenshot had an orientation/crop artifact despite geometry checks passing. Full-screen and synchronized framebuffer capture distinguish the two paths.
+- iPhone 17 Pro simulator iOS 26.5: 1 expanded XCTest, 0 failures; raw run #4 application landscape screenshot had an orientation/crop artifact despite geometry checks passing. A focused full-screen capture and geometry evidence distinguish the two paths. The optional FRAMEPILOT_LANDSCAPE_ONLY=1 selector runs only that diagnostic; default CI retains the full expanded smoke test.
 - Release IPA is an actual unsigned arm64 iPhoneOS application (minimum iOS 17), not a simulator binary. The actual iOS 27 SDK was unavailable.
 - Results and artifacts: https://github.com/Synonym6/FramePilot/actions/runs/52607660428
 

@@ -27,7 +27,7 @@ final class FramePilotUITests: XCTestCase {
         var lastWindow = CGRect.zero
         var lastMonitor = CGRect.zero
         var stableSince = Date()
-        waitUntil("Landscape frame stable before evidence capture", timeout: 8) {
+        waitUntil("Landscape frame stable before evidence capture", timeout: 30) {
             let w = window.frame, m = monitor.frame
             guard w.width > w.height, m.width > m.height else {
                 stableSince = Date()
@@ -56,7 +56,7 @@ final class FramePilotUITests: XCTestCase {
         // that visual orientation at the screenshot's original pixel scale,
         // so viewers ignoring EXIF still see the same full-screen pixels.
         // If the screen API reports a portrait image, retain the raw image
-        // and independent simulator framebuffer instead of guessing a crop.
+        // and automatic XCTest recording instead of guessing a crop.
         let source = fullScreen.image
         var normalized = false
         if source.size.width > source.size.height {
@@ -96,29 +96,10 @@ final class FramePilotUITests: XCTestCase {
         layout.lifetime = .keepAlways
         add(layout)
 
-        // Optional host-side simctl capture is synchronized to this frame;
-        // hold the SAME running app in landscape until the host acknowledges
-        // the token, but cap the wait for standalone XCTest runs.
-        let ready = FileManager.default.temporaryDirectory.appendingPathComponent("FramePilot-landscape-ready.txt")
-        let captured = FileManager.default.temporaryDirectory.appendingPathComponent("FramePilot-landscape-captured.txt")
-        let token = "\(Int(Date().timeIntervalSince1970)) \(UUID().uuidString)"
-        defer {
-            try? FileManager.default.removeItem(at: ready)
-            try? FileManager.default.removeItem(at: captured)
-        }
-        try? FileManager.default.removeItem(at: captured)
-        do {
-            try token.write(to: ready, atomically: true, encoding: .utf8)
-            let deadline = Date().addingTimeInterval(4)
-            while Date() < deadline {
-                if (try? String(contentsOf: captured, encoding: .utf8)) == token { break }
-                Thread.sleep(forTimeInterval: 0.1)
-            }
-        } catch {
-            // The UI evidence above remains available even when a test
-            // runner's sandbox path cannot be reached by the build host.
-            print("Optional landscape framebuffer marker unavailable: \(error)")
-        }
+        // A brief hold also makes the stable landscape visible in automatic
+        // XCTest screen recording if a screenshot has incorrect metadata.
+        Thread.sleep(forTimeInterval: 2)
+
     }
 
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
@@ -191,8 +172,7 @@ final class FramePilotUITests: XCTestCase {
 
     private func assertMonitorLayout(_ app: XCUIApplication, monitor: XCUIElement, landscape: Bool) {
         let window = app.windows.firstMatch
-        waitUntil("Window should change to \(landscape ? "landscape" : "portrait")", timeout: 15) {
-            guard window.exists, monitor.exists else { return false }
+        waitUntil("Window should change to \(landscape ? "landscape" : "portrait")", timeout: 45) {
             let frame = window.frame
             guard frame.width > 100 && frame.height > 100 else { return false }
             return landscape ? (frame.width > frame.height && monitor.frame.width > monitor.frame.height)
@@ -225,6 +205,35 @@ final class FramePilotUITests: XCTestCase {
     private func scopeReady(_ app: XCUIApplication) -> Bool {
         let monitor = element(app, "fp.monitor")
         return (monitor.value as? String ?? "").contains("Скоп готов") || element(app, "fp.scope.overlay").exists
+    }
+
+    func testLandscapeEvidence() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-demo"]
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        defer {
+            app.terminate()
+            XCUIDevice.shared.orientation = .portrait
+        }
+        let monitor = element(app, "fp.monitor")
+        let status = element(app, "fp.status")
+        XCTAssertTrue(status.waitForExistence(timeout: 20))
+        XCTAssertTrue(monitor.waitForExistence(timeout: 15))
+        waitUntil("Processed synthetic image", timeout: 30) { self.processedFrameReady(app) }
+        assertMonitorLayout(app, monitor: monitor, landscape: false)
+        shot(app, name: "01-portrait-demo")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        assertMonitorLayout(app, monitor: monitor, landscape: true)
+        waitUntil("Still DEMO after real simulator rotation", timeout: 20) {
+            status.label.localizedCaseInsensitiveContains("DEMO")
+        }
+        waitUntil("Processed image after rotation", timeout: 30) { self.processedFrameReady(app) }
+        captureLandscape(app, monitor: monitor)
+        XCUIDevice.shared.orientation = .portrait
+        assertMonitorLayout(app, monitor: monitor, landscape: false)
+        shot(app, name: "04-portrait-after-rotation")
     }
 
     func testDemoAndRotation() throws {

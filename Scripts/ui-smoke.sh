@@ -63,34 +63,12 @@ with open(".build/ui-results/devices.tsv", "w", encoding="utf-8") as file:
 PY
 cp .build/ui-results/devices.tsv dist/devices.tsv
 
-# Optional independent Simulator framebuffer evidence. The UI test writes
-# a unique timestamp/token in its own sandbox ONLY after landscape geometry
-# settles. Until then this observer does not take arbitrary screenshots.
-capture_landscape_framebuffer() {
-  local device="$1" output="$2" started="$3"
-  local container marker token stamp bundle ack
-  while :; do
-    for bundle in org.framepilot.monitor.uitests.xctrunner org.framepilot.monitor.uitests; do
-      container=$(xcrun simctl get_app_container "$device" "$bundle" data 2>/dev/null || true)
-      [[ -n "$container" && -d "$container" ]] || continue
-      marker="$container/tmp/FramePilot-landscape-ready.txt"
-      [[ -f "$marker" ]] || continue
-      token=$(cat "$marker" 2>/dev/null || true)
-      stamp="${token%% *}"
-      [[ "$stamp" =~ ^[0-9]+$ && "$stamp" -ge "$started" ]] || continue
-      # Check the token is STILL current just before capturing.
-      [[ "$(cat "$marker" 2>/dev/null || true)" == "$token" ]] || continue
-      if xcrun simctl io "$device" screenshot "$output"; then
-        ack="$container/tmp/FramePilot-landscape-captured.txt"
-        printf '%s' "$token" > "$ack"
-      else
-        echo "::warning::Optional landscape framebuffer capture failed"
-      fi
-      return 0
-    done
-    sleep 0.5
-  done
-}
+# XCTest's full-display attachment is the primary landscape evidence.
+# A focused verification can be selected without deleting the full smoke.
+test_selection=()
+if [[ "${FRAMEPILOT_LANDSCAPE_ONLY:-0}" == "1" ]]; then
+  test_selection=(-only-testing:FramePilotUITests/FramePilotUITests/testLandscapeEvidence)
+fi
 
 # Do not lose evidence when XCTest fails. Run each selected device, export
 # any existing xcresult attachments, and return the first real failure.
@@ -110,20 +88,14 @@ while IFS=$'\t' read -r device name runtime; do
     if [[ "$overall" -eq 0 ]]; then overall=$code; fi
     continue
   fi
-  hostshot="${result%.xcresult}-landscape-framebuffer.png"
-  capture_landscape_framebuffer "$device" "$hostshot" "$(date +%s)" &
-  capture_pid=$!
   test_code=0
-  if xcodebuild -project FramePilot.xcodeproj -scheme FramePilot -configuration Debug -destination "id=$device" -derivedDataPath .build/simulator -parallel-testing-enabled NO -resultBundlePath "$result" test; then
+  if xcodebuild -project FramePilot.xcodeproj -scheme FramePilot -configuration Debug -destination "id=$device" -derivedDataPath .build/simulator -parallel-testing-enabled NO -resultBundlePath "$result" ${test_selection[@]+"${test_selection[@]}"} test; then
     :
   else
     test_code=$?
     echo "::error::UI smoke failed on $name (exit $test_code)"
     if [[ "$overall" -eq 0 ]]; then overall=$test_code; fi
   fi
-  # Stop an unused observer without changing the test's exit status.
-  kill "$capture_pid" 2>/dev/null || true
-  wait "$capture_pid" 2>/dev/null || true
   if [[ -d "$result" ]]; then
     if xcrun xcresulttool export attachments --path "$result" --output-path "$shots"; then
       :
@@ -141,12 +113,6 @@ while IFS=$'\t' read -r device name runtime; do
   else
     echo "::warning::No xcresult bundle was produced for $name"
     if [[ "$test_code" -eq 0 && "$overall" -eq 0 ]]; then overall=1; fi
-  fi
-  if [[ -s "$hostshot" ]]; then
-    cp "$hostshot" "$shots/03-landscape-simctl-framebuffer.png"
-    echo "Independent synchronized Simulator framebuffer saved for $name"
-  else
-    echo "::warning::Optional synchronized Simulator framebuffer unavailable for $name; inspect the full-screen XCTest attachment"
   fi
 done < .build/ui-results/devices.tsv
 

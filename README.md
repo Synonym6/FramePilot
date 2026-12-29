@@ -32,7 +32,7 @@ This produces dist/FramePilot-unsigned.ipa only after a genuine iPhoneOS build. 
 
 The public GitHub Actions workflow runs portable Swift tests, creates a device IPA, then tests the Debug app in the available iPhone Simulator. Debug test pattern is explicitly marked as synthetic; it is not present in the Release app.
 
-[Native CI run #4](https://github.com/Synonym6/FramePilot/actions/runs/52607660428) passed: 575 image-math, 51 protocol and 1,924 layout assertions; 1,866 truncated descriptors and 5,000 malformed packet cases; successful unsigned ARM64 iPhoneOS IPA and one expanded XCTest (zero failures) on an iPhone 17 Pro simulator with iOS 26.5. The test exercised Zebra, False Color, Waveform, the LUT import affordance, settings and live portrait/landscape rotation. A separate full-screen/framebuffer screenshot check is used to distinguish XCTest screenshot orientation artifacts from actual layout problems. Real camera compatibility remains a physical test.
+[Native CI run #4](https://github.com/Synonym6/FramePilot/actions/runs/52607660428) passed: 575 image-math, 51 protocol and 1,924 layout assertions; 1,866 truncated descriptors and 5,000 malformed packet cases; successful unsigned ARM64 iPhoneOS IPA and one expanded XCTest (zero failures) on an iPhone 17 Pro simulator with iOS 26.5. The test exercised Zebra, False Color, Waveform, the LUT import affordance, settings and live portrait/landscape rotation. A separate focused full-display screenshot and geometry check distinguishes XCTest screenshot orientation artifacts from actual layout problems; the default workflow retains the expanded test. Real camera compatibility remains a physical test.
 
 ## Testing
 
