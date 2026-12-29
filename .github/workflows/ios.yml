@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   ios:
-    runs-on: xcode-27
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +29,11 @@ jobs:
           .build/test/qr
       - name: Build unsigned device IPA
         run: bash Scripts/build-unsigned.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FramePilot-unsigned-device-ipa
+          path: dist/*.ipa
+          if-no-files-found: error
       - name: Build and test simulator
         env:
           FRAMEPILOT_LANDSCAPE_ONLY: ${{ contains(github.event.head_commit.message, '[landscape-check]') && '1' || '0' }}
