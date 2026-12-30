@@ -428,6 +428,8 @@ final class SonySmartphoneStream:NSObject,URLSessionDataDelegate,@unchecked Send
     func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive data:Data){
         do{
             if let jpeg=try decoder.append(data){lock.lock();if !stopped{latest=jpeg};lock.unlock()}
+        }catch let detail as CameraSmartphoneWire.FrameFailure{
+            fail(.frameDetail(detail));dataTask.cancel()
         }catch{fail(.frameEnvelope);dataTask.cancel()}
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping(URLRequest?)->Void){
@@ -438,6 +440,7 @@ final class SonySmartphoneStream:NSObject,URLSessionDataDelegate,@unchecked Send
             let e=error as NSError
             if e.domain==NSURLErrorDomain{fail(.httpNetwork(e.code))}
             else{fail(.streamEnded)}
-        }else{fail(.streamEnded)}
+        }else if decoder.hasPartialFrame{fail(.frameDetail(.incomplete))}
+        else{fail(.streamEnded)}
     }
 }

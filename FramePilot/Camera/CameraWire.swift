@@ -283,12 +283,16 @@ enum CameraSmartphoneWire {
         guard let url=parts.url else{throw CameraWireError.malformed}
         return url
     }
+    enum FrameFailure:String,Error {
+        case buffer="BUFFER-LIMIT", header="HEADER", bounds="BOUNDS", soi="JPEG-SOI", eoi="JPEG-EOI", incomplete="TRUNCATED"
+    }
     struct Decoder {
         private var pending=Data()
+        var hasPartialFrame:Bool{!pending.isEmpty}
         // Consume network chunks, retaining no more than one bounded incomplete frame.
         // Return only the newest complete JPEG when the chunk holds multiple frames.
         mutating func append(_ bytes:Data)throws->Data?{
-            guard bytes.count<=maxFrame,pending.count<=maxFrame else{throw CameraWireError.malformed}
+            guard bytes.count<=maxFrame,pending.count<=maxFrame else{throw FrameFailure.buffer}
             pending.append(bytes)
             // Walk one buffer with a cursor. Copy only the newest frame and
             // compact the incomplete tail once, avoiding quadratic suffix copies.
@@ -297,21 +301,34 @@ enum CameraSmartphoneWire {
             while pending.count-cursor>=16{
                 guard let image=pending.fpUInt(cursor,bytes:4),let length=pending.fpUInt(cursor+4,bytes:4),
                       let meta=pending.fpUInt(cursor+8,bytes:4),let metaLength=pending.fpUInt(cursor+12,bytes:4),
-                      image>=16,length>=4 else{throw CameraWireError.malformed}
+                      image>=16,length>=4 else{throw FrameFailure.header}
                 let imageEnd=image+length,metaEnd=meta+metaLength
                 let total=max(imageEnd,metaLength==0 ? 16:metaEnd)
-                guard total<=UInt64(maxFrame),metaLength==0 || (meta>=16 && !(image<metaEnd && meta<imageEnd)) else{throw CameraWireError.malformed}
+                guard total<=UInt64(maxFrame),metaLength==0 || (meta>=16 && !(image<metaEnd && meta<imageEnd)) else{throw FrameFailure.bounds}
                 if pending.count-cursor<Int(total){break}
                 let start=cursor+Int(image),end=cursor+Int(imageEnd)
-                guard pending.fpUInt(start,bytes:2)==0xD8FF,pending.fpUInt(end-2,bytes:2)==0xD9FF else{throw CameraWireError.malformed}
-                newestRange=start..<end
+                guard pending.fpUInt(start,bytes:2)==0xD8FF else{throw FrameFailure.soi}
+                // RawLab's physically verified ZV-E10 D278 reader checks SOI,
+                // then decodes the announced image slice, irrespective of its
+                // exact final bytes. Permit trailing bytes within that slice,
+                // but extract only through the last EOI marker. Never search
+                // the following metadata or the next frame.
+                if pending.fpUInt(end-2,bytes:2)==0xD9FF{
+                    newestRange=start..<end
+                }else{
+                    let search=(pending.startIndex+start+2)..<(pending.startIndex+end)
+                    guard let eoi=pending.range(of:Data([0xFF,0xD9]),options:.backwards,in:search) else{throw FrameFailure.eoi}
+                    newestRange=start..<(eoi.upperBound-pending.startIndex)
+                }
+                // Consume the complete announced envelope including padding
+                // and metadata. The next frame always begins at its boundary.
                 cursor+=Int(total)
             }
             let newest=newestRange.map{range in
                 Data(pending[(pending.startIndex+range.lowerBound)..<(pending.startIndex+range.upperBound)])
             }
             if cursor>0{pending=Data(pending.dropFirst(cursor))}
-            guard pending.count<=maxFrame else{throw CameraWireError.malformed}
+            guard pending.count<=maxFrame else{throw FrameFailure.buffer}
             return newest
         }
     }
@@ -348,7 +365,7 @@ enum CameraMobileDiagnostic {
         var progress:String{"[\(rawValue)] \(title)…"}
     }
     enum Failure:Error{
-        case localNetworkDenied,httpStatus(Int),httpNetwork(Int),invalidHTTP,redirect,frameEnvelope,streamEnded
+        case localNetworkDenied,httpStatus(Int),httpNetwork(Int),invalidHTTP,redirect,frameEnvelope,frameDetail(CameraSmartphoneWire.FrameFailure),streamEnded
     }
     static func report(stage:Stage,error:Error)->String{
         var finalStage=stage
@@ -361,6 +378,7 @@ enum CameraMobileDiagnostic {
             case .invalidHTTP:finalStage = .http;cause="HTTP-FORMAT"
             case .redirect:finalStage = .http;cause="HTTP-REDIRECT"
             case .frameEnvelope:finalStage = .stream;cause="FRAME-FORMAT"
+            case .frameDetail(let detail):finalStage = .stream;cause="FRAME-\(detail.rawValue)"
             case .streamEnded:cause="STREAM-END"
             }
         }else if let wire=error as? CameraWireError{

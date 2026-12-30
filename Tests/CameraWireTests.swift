@@ -88,6 +88,33 @@ import Foundation
         var bulkDecoder=CameraSmartphoneWire.Decoder()
         equal(try bulkDecoder.append(coalesced),lastJPEG,"D278 large coalesced chunk newest complete image")
         equal(try bulkDecoder.append(packet.dropFirst(11)),jpeg,"D278 incomplete tail preserved after compaction")
+        // A Sony frame's announced image slice may include trailing bytes.
+        // Consume those bytes but preserve the exact JPEG and frame boundary.
+        let padded=jpeg+Data(repeating:0,count:31)
+        var paddedPacket=Data();[UInt32(16),UInt32(padded.count),UInt32.max,0].forEach{paddedPacket.fpAppendLE($0)}
+        paddedPacket.append(padded)
+        var paddedDecoder=CameraSmartphoneWire.Decoder()
+        equal(try paddedDecoder.append(paddedPacket.prefix(21)),nil,"D278 padded partial frame")
+        equal(paddedDecoder.hasPartialFrame,true,"D278 partial frame indication")
+        equal(try paddedDecoder.append(paddedPacket.dropFirst(21)),jpeg,"D278 trailing image padding trimmed")
+        equal(paddedDecoder.hasPartialFrame,false,"D278 complete frame indication")
+        equal(try paddedDecoder.append(paddedPacket+packet),jpeg,"D278 padded frame and next envelope")
+        // A valid envelope may have an arbitrary meta offset with zero meta length.
+        // The metadata must not be used to find EOI of a truncated image.
+        let truncated=Data(jpeg.dropLast(2))
+        var invalidEnd=Data();[UInt32(16),UInt32(truncated.count),UInt32(16+truncated.count),UInt32(2)].forEach{invalidEnd.fpAppendLE($0)}
+        invalidEnd.append(truncated);invalidEnd.append(contentsOf:[0xff,0xd9])
+        do{
+            var d=CameraSmartphoneWire.Decoder();_ = try d.append(invalidEnd)
+            fatalError("must not scan EOI in metadata")
+        }catch CameraSmartphoneWire.FrameFailure.eoi{checks+=1}
+        var wrongSOI=Data();[UInt32(16),UInt32(4),0,0].forEach{wrongSOI.fpAppendLE($0)}
+        wrongSOI.append(contentsOf:[0,0,0xff,0xd9])
+        do{
+            var d=CameraSmartphoneWire.Decoder();_ = try d.append(wrongSOI)
+            fatalError("must reject bad SOI")
+        }catch CameraSmartphoneWire.FrameFailure.soi{checks+=1}
+        equal(CameraMobileDiagnostic.report(stage:.http,error:CameraMobileDiagnostic.Failure.frameDetail(.eoi)).contains("FRAME-JPEG-EOI"),true,"D278 safe detail")
         var overlap=Data();[UInt32(16),UInt32(jpeg.count),UInt32(17),UInt32(4)].forEach{overlap.fpAppendLE($0)}
         fails("D278 overlapping metadata"){var d=CameraSmartphoneWire.Decoder();_ = try d.append(overlap)}
         var huge=Data();[UInt32(16),UInt32.max,0,0].forEach{huge.fpAppendLE($0)}
