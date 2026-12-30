@@ -10,6 +10,43 @@ private let fpBorder = Color.white.opacity(0.10)
 private let fpAccent = Color(red: 0.35, green: 0.88, blue: 0.76)
 private let fpMuted = Color(red: 0.58, green: 0.64, blue: 0.71)
 
+/// Keep the system switch appearance while making the entire row the sole
+/// physical activation surface. On iOS 26, a native Toggle inside a live
+/// monitor/scroll sheet has intermittently ignored valid switch-thumb taps.
+/// A single Button avoids separate track and row handlers (double toggling).
+@MainActor
+private struct FPFullRowToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            HStack(spacing: 12) {
+                configuration.label
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 12)
+                // Visual system switch only. It must not also receive taps
+                // or appear as a second accessibility element.
+                Toggle(configuration)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .fixedSize(horizontal: true, vertical: false)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // Expose the original binding through a native Switch semantic
+        // representation, rather than a second visible or tappable switch.
+        // VoiceOver can activate through this representation; direct touch
+        // on the whole row invokes the single Button above.
+        .accessibilityRepresentation {
+            Toggle(configuration).toggleStyle(.switch)
+        }
+    }
+}
+
 // Original field-monitor UI. The view never synthesizes a camera frame.
 @MainActor
 struct FramePilotView: View {
@@ -915,6 +952,7 @@ struct FramePilotView: View {
             }
             .tint(fpAccent)
         }
+        .toggleStyle(FPFullRowToggleStyle())
         .preferredColorScheme(.dark)
     }
 
@@ -1698,6 +1736,7 @@ struct FramePilotView: View {
             }
             .tint(fpAccent)
         }
+        .toggleStyle(FPFullRowToggleStyle())
         .preferredColorScheme(.dark)
     }
 }

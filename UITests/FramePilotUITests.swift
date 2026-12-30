@@ -177,16 +177,17 @@ final class FramePilotUITests: XCTestCase {
                 XCTFail("Invalid native switch state \(toggle.identifier): \(String(describing: initialValue)), frame \(frame)")
                 return
             }
-            // iOS 26's center hit point can land on the Liquid Glass switch
-            // track seam without switching. Tap the visible current thumb
-            // exactly once. If XCTest exposes the entire labelled row rather
-            // than the actuator, the switch is at the trailing edge (LTR UI).
-            let actuatorWidth = min(frame.width, frame.width > 80 ? 60 : frame.width)
-            let thumbFraction: CGFloat = initialValue == "1" ? 0.75 : 0.25
-            let x = (frame.width - actuatorWidth + actuatorWidth * thumbFraction) / frame.width
-            let offset = CGVector(dx: x, dy: 0.5)
+            // The accessible switch represents a full-row Button now.
+            // Tap the label/row region exactly once, not the native thumb.
+            // SwiftUI can report the whole row or only its actuator as the
+            // AX frame. In the latter case use a point just to its left,
+            // inside the same visible row (LTR UI).
+            let x: CGFloat = frame.width > 100
+                ? frame.width * 0.25
+                : (frame.minX > 120 ? -60 : frame.width * 0.5)
+            let offset = CGVector(dx: x, dy: frame.height * 0.5)
             tapOffset = offset
-            toggle.coordinate(withNormalizedOffset: offset).tap()
+            toggle.coordinate(withNormalizedOffset: .zero).withOffset(offset).tap()
         }
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             toggle.value as? String == expected
@@ -201,7 +202,7 @@ final class FramePilotUITests: XCTestCase {
             Observed: \(String(describing: toggle.value))
             Initial frame: \(frame)
             Final frame: \(toggle.frame)
-            Single-tap normalized offset: \(String(describing: tapOffset))
+            Single row tap offset (points from AX origin): \(String(describing: tapOffset))
             """)
             details.name = "switch-state-failure-details"
             details.lifetime = .keepAlways
