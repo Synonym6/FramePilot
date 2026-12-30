@@ -13,3 +13,9 @@ swiftc -O FramePilot/UI/CameraQR.swift Tests/CameraQRTests.swift -o .build/test/
 .build/test/qr
 
 python3 Tests/test_ipa_verifier.py
+
+# Native CoreGraphics/CoreImage comparison; Linux still runs portable math.
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  swiftc -O FramePilot/Processing/MonitorMath.swift FramePilot/Processing/MonitorSampleRaster.swift Tests/MonitorSampleRasterTests.swift -o .build/test/sample-raster
+  .build/test/sample-raster
+fi

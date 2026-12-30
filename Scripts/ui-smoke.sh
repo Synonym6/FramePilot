@@ -98,6 +98,12 @@ while IFS=$'\t' read -r device name runtime; do
     echo "::error::UI smoke failed on $name (exit $test_code)"
     if [[ "$overall" -eq 0 ]]; then overall=$test_code; fi
   fi
+  # DEBUG-only processing telemetry contains timing/status, never frame content.
+  if ! xcrun simctl spawn "$device" log show --last 30m --info \
+      --predicate 'subsystem == "FramePilot" AND category == "MonitorRender"' \
+      --style compact > "$shots/monitor-render.log" 2>&1; then
+    echo "::warning::Could not collect MonitorRender diagnostics for $name"
+  fi
   if [[ -d "$result" ]]; then
     if xcrun xcresulttool export attachments --path "$result" --output-path "$shots"; then
       :

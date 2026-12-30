@@ -6,6 +6,9 @@ import AVFoundation
 import ImageIO
 import Combine
 import QuartzCore
+#if DEBUG
+import os
+#endif
 
 private func readBoundedFile(_ url:URL, maximum:Int)throws->Data {
     let h=try FileHandle(forReadingFrom:url)
@@ -87,7 +90,7 @@ private final class RenderPipeline {
         filter.setValue(data,forKey:"inputCubeData")
         return filter.outputImage?.cropped(to:input.extent) ?? input
     }
-    private func makeSample(_ input: CIImage) throws -> RGBFrame {
+    private func makeSample(_ input: CIImage,direct:CGImage?=nil) throws -> RGBFrame {
         let e=input.extent.integral
         guard e.width>0,e.height>0,e.width.isFinite,e.height.isFinite else { throw MonitorMathError.malformed("Некорректный кадр.") }
         let limit:CGFloat
@@ -98,19 +101,17 @@ private final class RenderPipeline {
         }
         let ratio=min(1,limit/max(e.width,e.height))
         let w=max(1,Int((e.width*ratio).rounded())),h=max(1,Int((e.height*ratio).rounded()))
-        let scaled=input.transformed(by:CGAffineTransform(translationX:-e.minX,y:-e.minY))
-            .transformed(by:CGAffineTransform(scaleX:CGFloat(w)/e.width,y:CGFloat(h)/e.height))
-        let tiny=CGRect(x:0,y:0,width:w,height:h)
-        guard let cg=context.createCGImage(scaled,from:tiny,format:.RGBA8,colorSpace:colorSpace) else { throw MonitorMathError.malformed("Ошибка декодирования скопов.") }
-        var rgba=[UInt8](repeating:0,count:w*h*4)
-        let success=rgba.withUnsafeMutableBytes { raw -> Bool in
-            guard let cgContext=CGContext(data:raw.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,space:colorSpace,
-                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
-            cgContext.draw(cg,in:CGRect(x:0,y:0,width:w,height:h))
-            return true
+        let cg:CGImage
+        let useDirect=direct.map{$0.width==Int(e.width) && $0.height==Int(e.height)} ?? false
+        if useDirect,let direct {cg=direct}
+        else {
+            let scaled=input.transformed(by:CGAffineTransform(translationX:-e.minX,y:-e.minY))
+                .transformed(by:CGAffineTransform(scaleX:CGFloat(w)/e.width,y:CGFloat(h)/e.height))
+            let tiny=CGRect(x:0,y:0,width:w,height:h)
+            guard let rendered=context.createCGImage(scaled,from:tiny,format:.RGBA8,colorSpace:colorSpace) else { throw MonitorMathError.malformed("Ошибка декодирования скопов.") }
+            cg=rendered
         }
-        guard success else { throw MonitorMathError.malformed("Ошибка RGB-буфера.") }
-        return try RGBFrame(width:w,height:h,rgba:rgba)
+        return try MonitorSampleRaster.rgba(cg,width:w,height:h,colorSpace:colorSpace,resampling:useDirect)
     }
     static func imageFromFrame(_ data: RGBFrame, alpha: Bool) -> UIImage? {
         var pixels=data.rgba
@@ -148,14 +149,17 @@ private final class RenderPipeline {
             preview=UIImage(cgImage:cg)
         }
         // Analyze one common sample where possible. Scope source is selectable; exposure overlays are pre-LUT.
+        // A normally oriented CG-backed source needs only one small sRGB
+        // Quartz draw. Avoid an unnecessary full CI GPU readback for analysis.
+        let rawCG:CGImage? = source.imageOrientation == .up ? source.cgImage : nil
         var pre: RGBFrame?=nil,post: RGBFrame?=nil
         if settings.zebra || settings.falseColor || settings.peaking || (!settings.scopesPostLUT && settings.scope != .off) {
-            pre=try makeSample(normalized)
+            pre=try makeSample(normalized,direct:rawCG)
         }
         if settings.scopesPostLUT && settings.scope != .off {
             // Without a LUT both exposure and scope sources are identical.
             if !needsLUT, let pre=pre {post=pre}
-            else {post=try makeSample(result)}
+            else {post=try makeSample(result,direct:needsLUT ? nil : rawCG)}
         }
         let overlay=try pre.flatMap{ try MonitorMath.overlay($0,settings:settings) }.flatMap { Self.imageFromFrame($0,alpha:true) }
         let scope=try (settings.scopesPostLUT ? post:pre).flatMap { try MonitorMath.scope($0,kind:settings.scope) }.flatMap { Self.imageFromFrame($0,alpha:false) }
@@ -188,7 +192,14 @@ struct SavedLUT: Identifiable, Codable, Equatable {
     @Published private(set) var overlayReference: UIImage?
     @Published var referenceOpacity: Double=0.5
     @Published var settings = MonitorSettings() {
-        didSet { if oldValue != settings { if let encoded=try? JSONEncoder().encode(settings){UserDefaults.standard.set(encoded,forKey:"framepilot.monitorSettings")};reprocess() } }
+        didSet { if oldValue != settings { if persistsMonitorSettings,let encoded=try? JSONEncoder().encode(settings){UserDefaults.standard.set(encoded,forKey:"framepilot.monitorSettings")};reprocess() } }
+    }
+    private var persistsMonitorSettings:Bool {
+        #if DEBUG
+        return !ProcessInfo.processInfo.arguments.contains("--ui-isolated-settings")
+        #else
+        return true
+        #endif
     }
     private let queue=DispatchQueue(label:"framepilot.processing",qos:.userInitiated)
     // Slow document-provider reads and LUT parsing must not block live rendering.
@@ -202,6 +213,7 @@ struct SavedLUT: Identifiable, Codable, Equatable {
     private var sourceSequence=0
     private var lastSourceAt:Date?
     private var lastPreviewAt:Date?
+    private var lastPreviewGeneration:Int?
     private var lastPreviewSequence=0
     private var lastRecordedSequence=0
     private var lastClipWriter: MonitorClipWriter?
@@ -244,7 +256,7 @@ struct SavedLUT: Identifiable, Codable, Equatable {
     }
     init() {
         restoreLastClip()
-        if let data=UserDefaults.standard.data(forKey:"framepilot.monitorSettings"),let stored=try? JSONDecoder().decode(MonitorSettings.self,from:data){settings=stored}
+        if persistsMonitorSettings,let data=UserDefaults.standard.data(forKey:"framepilot.monitorSettings"),let stored=try? JSONDecoder().decode(MonitorSettings.self,from:data){settings=stored}
         if let data=UserDefaults.standard.data(forKey:"framepilot.lutLibrary"),let list=try? JSONDecoder().decode([SavedLUT].self,from:data){savedLUTs=Array(list.prefix(16))}
         let selected=UserDefaults.standard.string(forKey:"framepilot.selectedLUT").flatMap{UUID(uuidString:$0)}
         if let item=savedLUTs.first(where:{$0.id==selected}) {
@@ -257,7 +269,7 @@ struct SavedLUT: Identifiable, Codable, Equatable {
     }
     func clear() {
         generation += 1
-        pending=nil;lastSource=nil;lastSourceAt=nil;lastPreviewAt=nil;preview=nil;overlay=nil;scope=nil;resolution="—"
+        pending=nil;lastSource=nil;lastSourceAt=nil;lastPreviewAt=nil;lastPreviewGeneration=nil;preview=nil;overlay=nil;scope=nil;resolution="—"
         stopMonitorRecording()
     }
     private func reprocess() {
@@ -269,14 +281,31 @@ struct SavedLUT: Identifiable, Codable, Equatable {
         rendering=true;pending=nil
         let current=generation,s=settings,cube=lut,worker=pipeline,cubeVersion=lutContentVersion,sequence=sourceSequence,frameAt=lastSourceAt ?? Date.distantPast
         queue.async { [weak self] in
+            #if DEBUG
+            let renderStart=CFAbsoluteTimeGetCurrent()
+            #endif
             let result=autoreleasepool { Result { try worker.render(f,settings:s,lut:cube,lutVersion:cubeVersion) } }
+            #if DEBUG
+            let duration=Int((CFAbsoluteTimeGetCurrent()-renderStart)*1000)
+            let logger=Logger(subsystem:"FramePilot",category:"MonitorRender")
+            if case .failure = result {
+                logger.error("Render failed; duration ms: \(duration,privacy:.public)")
+            }else if sequence % 20 == 0 || (duration>1000 && sequence % 5 == 0) {
+                logger.info("Render duration ms: \(duration,privacy:.public)")
+            }
+            #endif
             Task { @MainActor [weak self] in
                 guard let self=self else {return}
                 self.rendering=false
                 if current==self.generation {
                     switch result {
                     case .success(let r):
-                        self.preview=r.preview;self.overlay=r.overlay;self.scope=r.scope;self.resolution=r.resolution;self.lastPreviewAt=frameAt;self.lastPreviewSequence=sequence
+                        // Metadata and generation belong to this completed frame;
+                        // publish preview last so observers see its matching state.
+                        self.lastPreviewAt=frameAt;self.lastPreviewSequence=sequence;self.lastPreviewGeneration=current
+                        self.overlay=r.overlay;self.scope=r.scope
+                        if self.resolution != r.resolution {self.resolution=r.resolution}
+                        self.preview=r.preview
                         if self.error == self.processingError {self.error=nil};self.processingError=nil
                         if self.monitorRecording && sequence>self.lastRecordedSequence && Date().timeIntervalSince(frameAt)<1.5 {self.lastRecordedSequence=sequence;self.lastClipWriter?.append(r.preview)}
                     case .failure(let e): self.processingError=e.localizedDescription; self.error=e.localizedDescription
@@ -411,9 +440,10 @@ struct SavedLUT: Identifiable, Codable, Equatable {
         }
         if wasActive{reprocess()}
     }
+    var previewMatchesSettings:Bool {lastPreviewGeneration==generation}
     var previewFresh:Bool { guard let at=lastPreviewAt else{return false};let age=Date().timeIntervalSince(at);return age>=0 && age<1.5 }
     func startMonitorRecording() {
-        guard !monitorRecording,!monitorPreparing,!monitorFinalizing,previewFresh,preview != nil else {return}
+        guard !monitorRecording,!monitorPreparing,!monitorFinalizing,previewFresh,previewMatchesSettings,preview != nil else {return}
         if monitorMicEnabled {
             monitorPreparing=true;micPermissionGeneration += 1
             let revision=micPermissionGeneration
@@ -428,7 +458,7 @@ struct SavedLUT: Identifiable, Codable, Equatable {
         }else{beginClip(withAudio:false)}
     }
     private func beginClip(withAudio:Bool) {
-        guard !monitorRecording,!monitorFinalizing,previewFresh,let image=preview,let cg=image.cgImage else{return}
+        guard !monitorRecording,!monitorFinalizing,previewFresh,previewMatchesSettings,let image=preview,let cg=image.cgImage else{return}
         var preparedWriter:MonitorClipWriter?
         do {
             let writer=try MonitorClipWriter(width:cg.width,height:cg.height);preparedWriter=writer

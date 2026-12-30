@@ -176,7 +176,13 @@ struct FramePilotView: View {
             if processingStale != delayed { processingStale = delayed }
             if !hasFreshProcessedFrame(at: now) {
                 if inspectorPoint != nil || inspectorText != nil { inspectorPoint = nil; inspectorText = nil }
-                if processor.monitorRecording || processor.monitorPreparing { processor.stopMonitorRecording() }
+            }
+            // An effect change invalidates the displayed overlay until the new
+            // generation renders. It must not end a healthy existing clip
+            // by itself; genuinely aged source/output still stops recording.
+            if !hasFreshProcessedFrame(at: now, requireCurrentSettings: false),
+               processor.monitorRecording || processor.monitorPreparing {
+                processor.stopMonitorRecording()
             }
         }
         .onReceive(camera.$isBusy) { busy in
@@ -221,9 +227,9 @@ struct FramePilotView: View {
         }
     }
 
-    private func hasFreshProcessedFrame(at now: Date = .now) -> Bool {
+    private func hasFreshProcessedFrame(at now: Date = .now, requireCurrentSettings: Bool = true) -> Bool {
         guard (connected || camera.demoMode), camera.frame != nil, processor.preview != nil,
-              processor.previewFresh,
+              processor.previewFresh, !requireCurrentSettings || processor.previewMatchesSettings,
               let sourceAt = lastFrameAt, let outputAt = lastProcessedAt else { return false }
         let sourceAge = now.timeIntervalSince(sourceAt)
         let outputAge = now.timeIntervalSince(outputAt)
@@ -543,7 +549,9 @@ struct FramePilotView: View {
             if (connected || camera.demoMode) && !stale && !hasFreshProcessedFrame() {
                 HStack {
                     Spacer()
-                    Label(processor.preview == nil ? "Оригинальный поток · ждём обработку" : "Оригинальный поток · обработка задерживается", systemImage: "hourglass")
+                    Label(processor.preview == nil ? "Оригинальный поток · ждём обработку" :
+                          !processor.previewMatchesSettings && processor.previewFresh ?
+                          "Оригинальный поток · обновляем обработку" : "Оригинальный поток · обработка задерживается", systemImage: "hourglass")
                         .font(.system(size: 10, weight: .semibold))
                         .padding(.horizontal, 8).padding(.vertical, 6)
                         .background(.black.opacity(0.84), in: Capsule())

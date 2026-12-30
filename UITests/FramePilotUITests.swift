@@ -243,6 +243,90 @@ final class FramePilotUITests: XCTestCase {
         return value.hasPrefix("Обработанный кадр") || element(app, "fp.preview.processed").exists
     }
 
+    /// Read one actual display pixel in normalized sRGB, not an internal
+    /// processor buffer or a label that could describe an obsolete overlay.
+    private func rgbPixel(_ image: CGImage, at point: CGPoint) -> [Int]? {
+        let x = Int(point.x), y = Int(point.y)
+        guard x >= 0, y >= 0, x < image.width, y < image.height,
+              let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)),
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        var rgba = [UInt8](repeating: 0, count: 4)
+        let success = rgba.withUnsafeMutableBytes { raw -> Bool in
+            guard let context = CGContext(data: raw.baseAddress, width: 1, height: 1,
+                bitsPerComponent: 8, bytesPerRow: 4, space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
+            context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        return success ? rgba.prefix(3).map(Int.init) : nil
+    }
+
+    private func falseColorSamples(_ capture: XCUIScreenshot, window: CGRect, monitor: CGRect) -> ([Int], [Int])? {
+        let source = capture.image
+        let image: CGImage?
+        if source.imageOrientation == .up {
+            image = source.cgImage
+        } else {
+            // Respect screenshot orientation metadata, never crop or invent
+            // missing pixels. Device and accessibility frames must agree.
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = source.scale
+            format.opaque = true
+            image = UIGraphicsImageRenderer(size: source.size, format: format).image { _ in
+                source.draw(in: CGRect(origin: .zero, size: source.size))
+            }.cgImage
+        }
+        guard let image, window.width > 0, window.height > 0, monitor.width > 0, monitor.height > 0,
+              abs(CGFloat(image.width) / CGFloat(image.height) - window.width / window.height) < 0.05 else { return nil }
+        // The DEBUG source is a 16:9 chart, aspect-fit in the monitor at
+        // default zoom/desqueeze. Sample inside two stable bars, away from
+        // the UI, borders, moving marker, and any interpolated color edge.
+        let width = min(monitor.width, monitor.height * 16.0 / 9.0)
+        let height = width * 9.0 / 16.0
+        let left = monitor.midX - width / 2
+        let y = monitor.midY - height / 2 + height * 0.25
+        func pixelPoint(_ fraction: CGFloat) -> CGPoint {
+            CGPoint(x: (left + width * fraction - window.minX) * CGFloat(image.width) / window.width,
+                    y: (y - window.minY) * CGFloat(image.height) / window.height)
+        }
+        guard let whiteBar = rgbPixel(image, at: pixelPoint(1.0 / 16.0)),
+              let blackBar = rgbPixel(image, at: pixelPoint(15.0 / 16.0)) else { return nil }
+        return (whiteBar, blackBar)
+    }
+
+    private func assertFalseColorRendered(_ app: XCUIApplication, monitor: XCUIElement) {
+        var lastCapture: XCUIScreenshot?
+        var lastSamples = "No fresh processed frame sampled"
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard self.processedFrameReady(app) else { return false }
+            let window = app.windows.firstMatch.frame
+            let monitorFrame = monitor.frame
+            let capture = XCUIScreen.main.screenshot()
+            lastCapture = capture
+            guard let (whiteBar, blackBar) = self.falseColorSamples(capture, window: window, monitor: monitorFrame) else {
+                lastSamples = "Unable to map screenshot to chart; window \(window), monitor \(monitorFrame)"
+                return false
+            }
+            lastSamples = "White bar \(whiteBar), black bar \(blackBar)"
+            // The false-color map renders bright white red and dark black
+            // purple. Both must match within screen-color conversion tolerance;
+            // original chart or an old zebra overlay cannot satisfy this.
+            func close(_ actual: [Int], _ expected: [Int]) -> Bool {
+                zip(actual, expected).allSatisfy { abs($0.0 - $0.1) <= 15 }
+            }
+            return close(whiteBar, [242, 51, 42]) && close(blackBar, [131, 76, 195])
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [ready], timeout: 10)
+        if result != .completed {
+            attach(lastCapture ?? XCUIScreen.main.screenshot(), name: "false-color-render-failure")
+            let details = XCTAttachment(string: lastSamples)
+            details.name = "false-color-render-samples"
+            details.lifetime = .keepAlways
+            add(details)
+        }
+        XCTAssertEqual(result, .completed, "Expected fresh false-color overlay pixels, not original/stale frame: \(lastSamples)")
+    }
+
     private func scopeReady(_ app: XCUIApplication) -> Bool {
         let monitor = element(app, "fp.monitor")
         return (monitor.value as? String ?? "").contains("Скоп готов") || element(app, "fp.scope.overlay").exists
@@ -461,7 +545,7 @@ final class FramePilotUITests: XCTestCase {
 
     func testLandscapeEvidence() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-demo"]
+        app.launchArguments = ["--ui-demo", "--ui-isolated-settings"]
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         defer {
@@ -490,7 +574,7 @@ final class FramePilotUITests: XCTestCase {
 
     func testDemoAndRotation() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-demo"]
+        app.launchArguments = ["--ui-demo", "--ui-isolated-settings"]
         XCUIDevice.shared.orientation = .portrait
         app.launch()
         defer {
@@ -526,6 +610,7 @@ final class FramePilotUITests: XCTestCase {
         closeSheet(app)
         waitUntil("False Color active") { app.buttons["fp.tool.falseColor"].value as? String == "Активно" }
         waitUntil("Processed image after False Color") { self.processedFrameReady(app) }
+        assertFalseColorRendered(app, monitor: monitor)
         shot(app, name: "02d-false-color-chart")
         openTool(app, "falseColor")
         switchOn(app, app.switches["fp.falseColor.toggle"], false)
